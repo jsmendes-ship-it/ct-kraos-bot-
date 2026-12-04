@@ -16,6 +16,7 @@
 
 import asyncio
 import os
+import sys
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -87,12 +88,37 @@ CATEGORY_CHANNELS = {
     "05 — ENTREVISTAS PRIVADAS": [],
 }
 
+# Garante que as mensagens de diagnóstico aparecem imediatamente nos Logs do Render.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True, write_through=True)
+
 intents = discord.Intents.default()
 intents.guilds = True
 intents.members = True
 intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
 guild_obj = discord.Object(id=GUILD_ID)
+
+class CTKraosBot(commands.Bot):
+    async def setup_hook(self):
+        # Sincroniza comandos antes de abrir a ligação Gateway. Assim, a sincronização
+        # não fica à espera do evento on_ready nem do carregamento da cache de membros.
+        print("SETUP: a iniciar sincronização dos comandos CT KRAOS...", flush=True)
+        try:
+            synced = await self.tree.sync(guild=guild_obj)
+            print(f"COMANDOS SINCRONIZADOS: {len(synced)}", flush=True)
+            print("COMANDOS: " + ", ".join(command.name for command in synced), flush=True)
+        except Exception as exc:
+            print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}", flush=True)
+            raise
+
+        # Regista os painéis persistentes uma única vez, antes das interações.
+        self.add_view(RecruitmentPanel())
+        self.add_view(ApplicationStaffView())
+        self.add_view(TicketCandidateView())
+        self.add_view(RulesAcceptanceView())
+        print("SETUP: vistas persistentes registadas.", flush=True)
+
+bot = CTKraosBot(command_prefix="!", intents=intents)
 
 def staff_member(member: discord.Member) -> bool:
     return member.guild_permissions.administrator or any(
@@ -322,11 +348,6 @@ class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
         if not staff_member(interaction.user):
             return await interaction.response.send_message("Só a direção pode confirmar entrevistas.", ephemeral=True)
         ticket = interaction.guild.get_channel(self.ticket_id)
-        if ticket is None:
-            try:
-                ticket = await interaction.guild.fetch_channel(self.ticket_id)
-            except discord.NotFound:
-                ticket = None
         if not isinstance(ticket, discord.TextChannel):
             return await interaction.response.send_message("Não encontrei o canal privado desta candidatura.", ephemeral=True)
         await ticket.send(
@@ -354,11 +375,6 @@ class AvailabilityStaffView(discord.ui.View):
                 "Só a Direção pode marcar entrevistas.", ephemeral=True
             )
         ticket = interaction.guild.get_channel(self.ticket_id)
-        if ticket is None:
-            try:
-                ticket = await interaction.guild.fetch_channel(self.ticket_id)
-            except discord.NotFound:
-                ticket = None
         if not isinstance(ticket, discord.TextChannel):
             return await interaction.response.send_message(
                 "Não encontrei o canal privado desta candidatura.", ephemeral=True
@@ -466,75 +482,9 @@ async def upsert_panel(channel, marker, content, view):
             return
     await channel.send(content, view=view)
 
-_startup_views_registered = False
-
-
-async def restore_availability_views():
-    """Volta a registar os botões dinâmicos dos pedidos de disponibilidade após reinícios."""
-    guild = bot.get_guild(GUILD_ID)
-    if guild is None:
-        # Não depende da cache inicial do gateway.
-        guild = await bot.fetch_guild(GUILD_ID)
-
-    channels = await guild.fetch_channels()
-    staff_channel = next(
-        (ch for ch in channels
-         if isinstance(ch, discord.TextChannel)
-         and ch.name == "📝・avaliação-de-candidatos"),
-        None
-    )
-    if staff_channel is None:
-        print("RECUPERAÇÃO: canal de avaliação ainda não existe.")
-        return
-
-    restored = 0
-    async for message in staff_channel.history(limit=1000):
-        if message.author.id != bot.user.id:
-            continue
-        if "Pedido de disponibilidade para entrevista" not in (message.content or ""):
-            continue
-        ticket_id = ticket_id_from_availability_message(message)
-        if ticket_id is None:
-            continue
-
-        # O message_id associa este botão à candidatura certa mesmo após reiniciar.
-        view = AvailabilityStaffView(ticket_id)
-        bot.add_view(view, message_id=message.id)
-        restored += 1
-
-    print(f"RECUPERAÇÃO AUTOMÁTICA: {restored} pedido(s) de disponibilidade preparados.")
-
-
-_startup_views_registered = False
-
 @bot.event
 async def on_ready():
-    global _startup_views_registered
-    print(f"Ligado como {bot.user} ({bot.user.id})")
-
-    # Sincroniza os comandos diretamente no servidor configurado.
-    # Não consulta canais nem depende da cache do servidor durante o arranque.
-    try:
-        synced = await bot.tree.sync(guild=guild_obj)
-        print(f"COMANDOS SINCRONIZADOS: {len(synced)}")
-        print("COMANDOS: " + ", ".join(command.name for command in synced))
-    except Exception as exc:
-        print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}")
-
-    if not _startup_views_registered:
-        bot.add_view(RecruitmentPanel())
-        bot.add_view(ApplicationStaffView())
-        bot.add_view(TicketCandidateView())
-        bot.add_view(RulesAcceptanceView())
-        _startup_views_registered = True
-
-    # Recupera automaticamente os botões dinâmicos dos pedidos antigos.
-    try:
-        await restore_availability_views()
-    except Exception as exc:
-        print(f"AVISO NA RECUPERAÇÃO AUTOMÁTICA: {type(exc).__name__}: {exc}")
-
-    print("BOT PRONTO. Comandos e painéis carregados.")
+    print(f"BOT PRONTO: ligado como {bot.user} ({bot.user.id})", flush=True)
 
 @bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
 @app_commands.checks.has_permissions(administrator=True)
@@ -604,9 +554,7 @@ async def recuperar_entrevistas(interaction: discord.Interaction):
             if not isinstance(ticket, discord.TextChannel):
                 missing += 1
                 continue
-            view = AvailabilityStaffView(ticket_id)
-            await message.edit(view=view)
-            bot.add_view(view, message_id=message.id)
+            await message.edit(view=AvailabilityStaffView(ticket_id))
             availability_updated += 1
             continue
         # Cartões de candidatura: remove o botão de entrevista indevido,
