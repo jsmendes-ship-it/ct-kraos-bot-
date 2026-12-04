@@ -320,26 +320,34 @@ class ApplicationReviewView(discord.ui.View):
             await interaction.followup.send('Erro ao rejeitar candidatura. Consulta os logs.', ephemeral=True)
 
 class AvailabilityReviewView(discord.ui.View):
-    def __init__(self): super().__init__(timeout=None)
-    @discord.ui.button(label='Marcar entrevista', style=discord.ButtonStyle.primary, emoji='📅', custom_id='ctk:availability_confirm')
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label='Marcar entrevista', style=discord.ButtonStyle.primary,
+                       emoji='📅', custom_id='ctk:availability_confirm')
     async def schedule(self, interaction, button):
+        # Registar ANTES de qualquer validação: permite distinguir um clique
+        # recebido de um botão que não foi encaminhado para esta vista.
+        log.info('AVAILABILITY_BUTTON_CLICK | user=%s | guild=%s | message=%s | custom_id=%s',
+                 getattr(interaction.user, 'id', None),
+                 getattr(interaction.guild, 'id', None),
+                 getattr(interaction.message, 'id', None), button.custom_id)
         if not is_staff(interaction.user):
-            return await interaction.response.send_message('Só a Direção pode marcar entrevistas.', ephemeral=True)
-        # Não fazer qualquer await antes de abrir o modal: a primeira resposta
-        # ao clique tem de ser send_modal dentro do prazo de 3 segundos.
-        log.info('Clique em Marcar entrevista recebido | user=%s | message=%s',
-                 interaction.user.id, interaction.message.id if interaction.message else 'sem-mensagem')
+            return await interaction.response.send_message(
+                'Só a Direção pode marcar entrevistas.', ephemeral=True
+            )
         ticket = resolve_ticket(interaction.guild, interaction.message)
         if ticket is None:
             return await interaction.response.send_message(
                 'Não consegui identificar o canal privado do candidato nesta mensagem. '
-                'Confirma que a mensagem contém “Canal privado: #...”.', ephemeral=True
+                'A Direção deve executar /recuperar_entrevistas novamente.', ephemeral=True
             )
+        # Não existe qualquer operação de rede antes do modal.
         try:
             await interaction.response.send_modal(ScheduleModal(ticket.id))
-            log.info('Modal de entrevista aberto | ticket=%s | user=%s', ticket.id, interaction.user.id)
+            log.info('AVAILABILITY_MODAL_OPENED | ticket=%s | user=%s', ticket.id, interaction.user.id)
         except discord.HTTPException:
-            log.exception('Falha ao abrir modal de entrevista | ticket=%s | user=%s', ticket.id, interaction.user.id)
+            log.exception('AVAILABILITY_MODAL_FAILED | ticket=%s | user=%s', ticket.id, interaction.user.id)
             raise
 
 class InterviewResponseView(discord.ui.View):
@@ -497,7 +505,12 @@ async def recuperar_entrevistas(interaction):
                 await message.edit(view=AvailabilityReviewView())
                 updated += 1
                 await asyncio.sleep(0.5)
-        await interaction.followup.send(f'Recuperação concluída. Pedidos atualizados: **{updated}**.', ephemeral=True)
+            # Registo específico por mensagem corrige botões antigos já publicados.
+            bot.add_view(AvailabilityReviewView(), message_id=message.id)
+        await interaction.followup.send(
+            f'Recuperação concluída. Pedidos atualizados: **{updated}**. '
+            'As vistas persistentes foram associadas às mensagens encontradas.', ephemeral=True
+        )
     except Exception:
         log.exception('Erro ao recuperar entrevistas')
         await interaction.followup.send(f'Falha na recuperação depois de atualizar {updated} mensagens. Consulta os logs.', ephemeral=True)
@@ -513,9 +526,43 @@ async def fechar_ticket(interaction):
     await asyncio.sleep(5)
     await channel.delete(reason=f'Ticket fechado por {interaction.user}')
 
+_availability_message_views_loaded = False
+
+async def register_existing_availability_views():
+    """Regista uma vista persistente por mensagem antiga, não apenas globalmente."""
+    global _availability_message_views_loaded
+    if _availability_message_views_loaded:
+        return
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        log.warning('AVAILABILITY_VIEW_SCAN: servidor ainda não está na cache')
+        return
+    channel = get_text(guild, STAFF_CHANNEL)
+    if channel is None:
+        log.warning('AVAILABILITY_VIEW_SCAN: canal de avaliação não encontrado')
+        return
+    registered = 0
+    try:
+        async for message in channel.history(limit=500):
+            if message.author.id != bot.user.id:
+                continue
+            if 'Pedido de disponibilidade para entrevista' not in (message.content or ''):
+                continue
+            if not re.search(r'Canal privado:\s*<#\d+>', message.content or ''):
+                continue
+            # message_id associa explicitamente a vista persistente à mensagem
+            # concreta, inclusive mensagens anteriores a este deploy.
+            bot.add_view(AvailabilityReviewView(), message_id=message.id)
+            registered += 1
+        _availability_message_views_loaded = True
+        log.info('AVAILABILITY_MESSAGE_VIEWS_REGISTERED: %s', registered)
+    except Exception:
+        log.exception('AVAILABILITY_VIEW_SCAN_FAILED')
+
 @bot.event
 async def on_ready():
     log.info('BOT PRONTO: %s (%s)', bot.user, bot.user.id)
+    await register_existing_availability_views()
 
 @bot.event
 async def on_error(event, *args, **kwargs):
