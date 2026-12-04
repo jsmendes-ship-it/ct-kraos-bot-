@@ -290,7 +290,8 @@ class ScheduleModal(discord.ui.Modal, title="Marcar entrevista"):
                 f"📅 **Pedido de disponibilidade para entrevista**\n"
                 f"Candidato: {interaction.user.mention}\n"
                 f"Canal privado: {interaction.channel.mention}\n"
-                f"Disponibilidade: {self.disponibilidade}"
+                f"Disponibilidade: {self.disponibilidade}",
+                view=AvailabilityStaffView(interaction.channel.id)
             )
         await interaction.channel.send(
             f"📅 {interaction.user.mention}, recebemos a tua disponibilidade. "
@@ -330,6 +331,36 @@ class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
             "Por favor, confirma que recebeste esta informação."
         )
         await interaction.response.send_message("Entrevista confirmada e enviada ao candidato no canal privado.", ephemeral=True)
+
+
+class AvailabilityStaffView(discord.ui.View):
+    """Botão de confirmação associado a um pedido de disponibilidade."""
+    def __init__(self, ticket_id: int):
+        super().__init__(timeout=None)
+        self.ticket_id = ticket_id
+
+    @discord.ui.button(
+        label="Marcar entrevista", style=discord.ButtonStyle.primary,
+        emoji="📅", custom_id="ctk:availability_confirm"
+    )
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not staff_member(interaction.user):
+            return await interaction.response.send_message(
+                "Só a Direção pode marcar entrevistas.", ephemeral=True
+            )
+        ticket = interaction.guild.get_channel(self.ticket_id)
+        if not isinstance(ticket, discord.TextChannel):
+            return await interaction.response.send_message(
+                "Não encontrei o canal privado desta candidatura.", ephemeral=True
+            )
+        await interaction.response.send_modal(ConfirmInterviewModal(self.ticket_id))
+
+
+def ticket_id_from_availability_message(message: discord.Message):
+    import re
+    match = re.search(r"Canal privado:\s*<#(\d+)>", message.content or "")
+    return int(match.group(1)) if match else None
+
 
 class ApplicationStaffView(discord.ui.View):
     def __init__(self):
@@ -440,6 +471,14 @@ async def on_ready():
     bot.add_view(ApplicationStaffView())
     bot.add_view(TicketCandidateView())
     bot.add_view(RulesAcceptanceView())
+    # Re-regista os botões persistentes dos pedidos de disponibilidade já enviados.
+    staff_channel = await get_text_channel(bot.get_guild(GUILD_ID), "📝・avaliação-de-candidatos")
+    if staff_channel:
+        async for message in staff_channel.history(limit=1000):
+            if message.author.id == bot.user.id and "Pedido de disponibilidade para entrevista" in (message.content or ""):
+                ticket_id = ticket_id_from_availability_message(message)
+                if ticket_id:
+                    bot.add_view(AvailabilityStaffView(ticket_id), message_id=message.id)
     try:
         synced = await bot.tree.sync(guild=guild_obj)
         print(f"Comandos sincronizados: {len(synced)}")
@@ -489,6 +528,37 @@ async def publicar_paineis(interaction: discord.Interaction):
         ephemeral=True
     )
 
+
+@bot.tree.command(name="recuperar_entrevistas", description="Adiciona o botão de marcação aos pedidos de disponibilidade já recebidos", guild=guild_obj)
+async def recuperar_entrevistas(interaction: discord.Interaction):
+    if not staff_member(interaction.user):
+        return await interaction.response.send_message("Só a Direção pode executar esta ação.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
+    if channel is None:
+        return await interaction.followup.send("Não encontrei o canal de avaliação de candidatos.", ephemeral=True)
+    updated = 0
+    missing = 0
+    async for message in channel.history(limit=1000):
+        if message.author.id != bot.user.id or "Pedido de disponibilidade para entrevista" not in (message.content or ""):
+            continue
+        ticket_id = ticket_id_from_availability_message(message)
+        if not ticket_id:
+            missing += 1
+            continue
+        ticket = interaction.guild.get_channel(ticket_id)
+        if not isinstance(ticket, discord.TextChannel):
+            missing += 1
+            continue
+        await message.edit(view=AvailabilityStaffView(ticket_id))
+        updated += 1
+    await interaction.followup.send(
+        f"Concluído: {updated} pedido(s) antigo(s) atualizado(s) com o botão **Marcar entrevista**."
+        + (f" Não foi possível associar {missing} mensagem(ns) a um canal privado." if missing else ""),
+        ephemeral=True
+    )
+
+
 @bot.tree.command(name="fechar_ticket", description="Fecha e arquiva o canal privado atual", guild=guild_obj)
 @app_commands.checks.has_permissions(manage_channels=True)
 async def fechar_ticket(interaction: discord.Interaction):
@@ -510,4 +580,3 @@ async def admin_command_error(interaction: discord.Interaction, error):
         await interaction.response.send_message(f"Não foi possível executar: {error}", ephemeral=True)
 
 bot.run(TOKEN)
-
