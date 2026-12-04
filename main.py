@@ -456,27 +456,60 @@ async def upsert_panel(channel, marker, content, view):
             return
     await channel.send(content, view=view)
 
+_startup_views_registered = False
+
 @bot.event
 async def on_ready():
+    global _startup_views_registered
     print(f"Ligado como {bot.user} ({bot.user.id})")
-    bot.add_view(RecruitmentPanel())
-    bot.add_view(ApplicationStaffView())
-    bot.add_view(TicketCandidateView())
-    bot.add_view(RulesAcceptanceView())
-    # Re-regista os botões persistentes dos pedidos de disponibilidade já enviados.
-    staff_channel = await get_text_channel(bot.get_guild(GUILD_ID), "📝・avaliação-de-candidatos")
-    if staff_channel:
+
+    # Sincronizar primeiro: a falta temporária de um canal nunca pode impedir
+    # que os comandos slash sejam publicados no servidor.
+    try:
+        synced = await bot.tree.sync(guild=guild_obj)
+        print(f"Comandos sincronizados: {len(synced)}")
+        print("Comandos disponíveis: " + ", ".join(command.name for command in synced))
+    except Exception as exc:
+        print("ERRO ao sincronizar comandos:", repr(exc))
+
+    if not _startup_views_registered:
+        bot.add_view(RecruitmentPanel())
+        bot.add_view(ApplicationStaffView())
+        bot.add_view(TicketCandidateView())
+        bot.add_view(RulesAcceptanceView())
+        _startup_views_registered = True
+
+    # Re-regista os botões persistentes dos pedidos de disponibilidade antigos.
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        try:
+            guild = await bot.fetch_guild(GUILD_ID)
+        except discord.HTTPException as exc:
+            print(f"AVISO: não consegui obter o servidor {GUILD_ID}: {exc}")
+            print("Bot ligado; comandos sincronizados. Recuperação dos botões adiada.")
+            return
+
+    staff_channel = discord.utils.get(guild.text_channels, name="📝・avaliação-de-candidatos")
+    if staff_channel is None:
+        print("AVISO: canal 📝・avaliação-de-candidatos não encontrado. Não foi feita a recuperação automática.")
+        print("Confirma o nome do canal e executa /recuperar_entrevistas depois.")
+        return
+
+    try:
+        restored = 0
         async for message in staff_channel.history(limit=1000):
             if message.author.id == bot.user.id and "Pedido de disponibilidade para entrevista" in (message.content or ""):
                 ticket_id = ticket_id_from_availability_message(message)
                 if ticket_id:
                     bot.add_view(AvailabilityStaffView(ticket_id), message_id=message.id)
-    try:
-        synced = await bot.tree.sync(guild=guild_obj)
-        print(f"Comandos sincronizados: {len(synced)}")
-    except Exception as exc:
-        print("Aviso ao sincronizar comandos:", repr(exc))
-    print("Bot pronto. Usa /configurar e depois /publicar_paineis no servidor.")
+                    restored += 1
+        print(f"Botões persistentes de disponibilidade reativados: {restored}")
+    except discord.Forbidden:
+        print("AVISO: sem permissão para ler o histórico do canal de avaliação. Os comandos continuam disponíveis.")
+    except discord.HTTPException as exc:
+        print(f"AVISO: não foi possível recuperar os botões antigos: {exc}")
+
+    print("Bot pronto. Usa /configurar e /publicar_paineis no servidor.")
 
 @bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
 @app_commands.checks.has_permissions(administrator=True)
