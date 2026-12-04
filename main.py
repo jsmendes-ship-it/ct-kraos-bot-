@@ -16,7 +16,6 @@
 
 import asyncio
 import os
-import sys
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -88,37 +87,12 @@ CATEGORY_CHANNELS = {
     "05 — ENTREVISTAS PRIVADAS": [],
 }
 
-# Garante que as mensagens de diagnóstico aparecem imediatamente nos Logs do Render.
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True, write_through=True)
-
 intents = discord.Intents.default()
 intents.guilds = True
 intents.members = True
 intents.message_content = True
+bot = commands.Bot(command_prefix="!", intents=intents)
 guild_obj = discord.Object(id=GUILD_ID)
-
-class CTKraosBot(commands.Bot):
-    async def setup_hook(self):
-        # Sincroniza comandos antes de abrir a ligação Gateway. Assim, a sincronização
-        # não fica à espera do evento on_ready nem do carregamento da cache de membros.
-        print("SETUP: a iniciar sincronização dos comandos CT KRAOS...", flush=True)
-        try:
-            synced = await self.tree.sync(guild=guild_obj)
-            print(f"COMANDOS SINCRONIZADOS: {len(synced)}", flush=True)
-            print("COMANDOS: " + ", ".join(command.name for command in synced), flush=True)
-        except Exception as exc:
-            print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}", flush=True)
-            raise
-
-        # Regista os painéis persistentes uma única vez, antes das interações.
-        self.add_view(RecruitmentPanel())
-        self.add_view(ApplicationStaffView())
-        self.add_view(TicketCandidateView())
-        self.add_view(RulesAcceptanceView())
-        print("SETUP: vistas persistentes registadas.", flush=True)
-
-bot = CTKraosBot(command_prefix="!", intents=intents)
 
 def staff_member(member: discord.Member) -> bool:
     return member.guild_permissions.administrator or any(
@@ -333,6 +307,61 @@ class TicketCandidateView(discord.ui.View):
     async def schedule(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ScheduleModal())
 
+async def get_or_create_interview_voice_channel(guild: discord.Guild, ticket: discord.TextChannel):
+    """Cria/reutiliza uma sala de voz privada para este candidato e a Direção."""
+    topic = ticket.topic or ""
+    try:
+        candidate_id = int(topic.rsplit("ID ", 1)[1])
+    except (IndexError, ValueError):
+        raise ValueError("Não consegui identificar o candidato no canal privado.")
+
+    category = ticket.category
+    if category is None:
+        category = discord.utils.get(guild.categories, name="05 — ENTREVISTAS PRIVADAS")
+    if category is None:
+        category = await guild.create_category("05 — ENTREVISTAS PRIVADAS")
+
+    # Reutiliza a sala se a Direção remarcar a entrevista.
+    existing = discord.utils.find(
+        lambda ch: isinstance(ch, discord.VoiceChannel)
+        and ch.category_id == category.id
+        and (ch.topic or "") == f"ct_kraos_ticket_id={ticket.id}",
+        guild.channels
+    )
+    if existing:
+        return existing
+
+    candidate = guild.get_member(candidate_id)
+    if candidate is None:
+        try:
+            candidate = await guild.fetch_member(candidate_id)
+        except discord.NotFound:
+            raise ValueError("O candidato já não está no servidor Discord.")
+
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False, connect=False),
+        guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, manage_channels=True),
+        candidate: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True),
+    }
+    for role_name in STAFF_NAMES:
+        role = role_by_name(guild, role_name)
+        if role:
+            overwrites[role] = discord.PermissionOverwrite(
+                view_channel=True, connect=True, speak=True
+            )
+
+    safe_name = "".join(c.lower() if c.isalnum() else "-" for c in candidate.display_name)
+    safe_name = "-".join(part for part in safe_name.split("-") if part)[:24] or "candidato"
+    return await guild.create_voice_channel(
+        name=f"entrevista-{safe_name}",
+        category=category,
+        overwrites=overwrites,
+        user_limit=5,
+        reason=f"Sala privada de entrevista CT KRAOS — ticket {ticket.id}",
+        rtc_region=None
+    )
+
+
 class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
     def __init__(self, ticket_id: int):
         super().__init__()
@@ -350,13 +379,68 @@ class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
         ticket = interaction.guild.get_channel(self.ticket_id)
         if not isinstance(ticket, discord.TextChannel):
             return await interaction.response.send_message("Não encontrei o canal privado desta candidatura.", ephemeral=True)
+        try:
+            voice_channel = await get_or_create_interview_voice_channel(interaction.guild, ticket)
+        except (ValueError, discord.Forbidden, discord.HTTPException) as exc:
+            return await interaction.response.send_message(
+                f"Não consegui criar a sala de voz privada: {exc}. Verifica se o bot tem Gerir Canais.",
+                ephemeral=True
+            )
+
         await ticket.send(
-            f"📅 **ENTREVISTA CONFIRMADA — CT KRAOS**\n"
+            f"📅 **PROPOSTA DE ENTREVISTA — CT KRAOS**\n"
             f"Candidato: {ticket.topic.split(' | ID ')[0].replace('Candidatura de ', '') if ticket.topic else 'candidato'}\n"
-            f"**Data:** {self.data}\n**Hora:** {self.time}\n**Local:** {self.place}\n\n"
-            "Por favor, confirma que recebeste esta informação."
+            f"**Data:** {self.data}\n**Hora:** {self.time}\n"
+            f"**Sala de voz privada:** {voice_channel.mention}\n"
+            f"**Local/plataforma:** {self.place}\n\n"
+            "Confirma, por favor, se aceitas esta data e hora. Se não puderes, pede à Direção outra data.",
+            view=InterviewResponseView()
         )
-        await interaction.response.send_message("Entrevista confirmada e enviada ao candidato no canal privado.", ephemeral=True)
+        await interaction.response.send_message(
+            f"Proposta enviada ao candidato. Sala de voz privada criada: {voice_channel.mention}",
+            ephemeral=True
+        )
+
+
+class InterviewResponseView(discord.ui.View):
+    """Resposta do candidato à proposta de data/hora; funciona após reinícios."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def _respond(self, interaction: discord.Interaction, accepted: bool):
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel) or channel.category is None or channel.category.name != "05 — ENTREVISTAS PRIVADAS":
+            return await interaction.response.send_message("Este botão só funciona no canal privado da candidatura.", ephemeral=True)
+        topic = channel.topic or ""
+        try:
+            candidate_id = int(topic.rsplit("ID ", 1)[1])
+        except (IndexError, ValueError):
+            return await interaction.response.send_message("Não consegui identificar o candidato deste canal.", ephemeral=True)
+        if interaction.user.id != candidate_id:
+            return await interaction.response.send_message("Só o candidato pode responder à proposta de entrevista.", ephemeral=True)
+
+        staff_channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
+        if accepted:
+            status = "✅ **ENTREVISTA ACEITE PELO CANDIDATO**"
+            staff_text = f"{status}\nCandidato: {interaction.user.mention}\nCanal privado: {channel.mention}"
+            candidate_text = "\n\n✅ **Confirmaste a entrevista. A Direção foi informada.**"
+        else:
+            status = "🔁 **CANDIDATO PEDIU OUTRA DATA**"
+            staff_text = f"{status}\nCandidato: {interaction.user.mention}\nCanal privado: {channel.mention}\nA Direção deve contactar o candidato para combinar outra data."
+            candidate_text = "\n\n🔁 **Informaste a Direção de que precisas de outra data.** A equipa irá contactar-te."
+
+        if staff_channel:
+            await staff_channel.send(staff_text)
+        original = interaction.message.content if interaction.message else ""
+        await interaction.response.edit_message(content=original + candidate_text, view=None)
+
+    @discord.ui.button(label="Aceitar entrevista", style=discord.ButtonStyle.success, emoji="✅", custom_id="ctk:interview_accept")
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._respond(interaction, True)
+
+    @discord.ui.button(label="Pedir outra data", style=discord.ButtonStyle.danger, emoji="🔁", custom_id="ctk:interview_reschedule")
+    async def reschedule(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._respond(interaction, False)
 
 
 class AvailabilityStaffView(discord.ui.View):
@@ -482,9 +566,33 @@ async def upsert_panel(channel, marker, content, view):
             return
     await channel.send(content, view=view)
 
+_startup_views_registered = False
+
 @bot.event
 async def on_ready():
-    print(f"BOT PRONTO: ligado como {bot.user} ({bot.user.id})", flush=True)
+    global _startup_views_registered
+    print(f"Ligado como {bot.user} ({bot.user.id})")
+
+    # Sincroniza os comandos diretamente no servidor configurado.
+    # Não consulta canais nem depende da cache do servidor durante o arranque.
+    try:
+        synced = await bot.tree.sync(guild=guild_obj)
+        print(f"COMANDOS SINCRONIZADOS: {len(synced)}")
+        print("COMANDOS: " + ", ".join(command.name for command in synced))
+    except Exception as exc:
+        print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}")
+
+    if not _startup_views_registered:
+        bot.add_view(RecruitmentPanel())
+        bot.add_view(ApplicationStaffView())
+        bot.add_view(TicketCandidateView())
+        bot.add_view(RulesAcceptanceView())
+        bot.add_view(InterviewResponseView())
+        _startup_views_registered = True
+
+    # A recuperação dos botões antigos é feita pelo comando manual
+    # /recuperar_entrevistas, já dentro de uma interação do servidor.
+    print("BOT PRONTO. Usa /recuperar_entrevistas para corrigir mensagens antigas.")
 
 @bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
 @app_commands.checks.has_permissions(administrator=True)
