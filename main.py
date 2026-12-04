@@ -90,6 +90,7 @@ CATEGORY_CHANNELS = {
 intents = discord.Intents.default()
 intents.guilds = True
 intents.members = True
+intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 guild_obj = discord.Object(id=GUILD_ID)
 
@@ -509,3 +510,4 @@ async def admin_command_error(interaction: discord.Interaction, error):
         await interaction.response.send_message(f"Não foi possível executar: {error}", ephemeral=True)
 
 bot.run(TOKEN)
+
