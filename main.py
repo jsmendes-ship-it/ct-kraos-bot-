@@ -322,6 +322,11 @@ class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
         if not staff_member(interaction.user):
             return await interaction.response.send_message("Só a direção pode confirmar entrevistas.", ephemeral=True)
         ticket = interaction.guild.get_channel(self.ticket_id)
+        if ticket is None:
+            try:
+                ticket = await interaction.guild.fetch_channel(self.ticket_id)
+            except discord.NotFound:
+                ticket = None
         if not isinstance(ticket, discord.TextChannel):
             return await interaction.response.send_message("Não encontrei o canal privado desta candidatura.", ephemeral=True)
         await ticket.send(
@@ -349,6 +354,11 @@ class AvailabilityStaffView(discord.ui.View):
                 "Só a Direção pode marcar entrevistas.", ephemeral=True
             )
         ticket = interaction.guild.get_channel(self.ticket_id)
+        if ticket is None:
+            try:
+                ticket = await interaction.guild.fetch_channel(self.ticket_id)
+            except discord.NotFound:
+                ticket = None
         if not isinstance(ticket, discord.TextChannel):
             return await interaction.response.send_message(
                 "Não encontrei o canal privado desta candidatura.", ephemeral=True
@@ -458,6 +468,45 @@ async def upsert_panel(channel, marker, content, view):
 
 _startup_views_registered = False
 
+
+async def restore_availability_views():
+    """Volta a registar os botões dinâmicos dos pedidos de disponibilidade após reinícios."""
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        # Não depende da cache inicial do gateway.
+        guild = await bot.fetch_guild(GUILD_ID)
+
+    channels = await guild.fetch_channels()
+    staff_channel = next(
+        (ch for ch in channels
+         if isinstance(ch, discord.TextChannel)
+         and ch.name == "📝・avaliação-de-candidatos"),
+        None
+    )
+    if staff_channel is None:
+        print("RECUPERAÇÃO: canal de avaliação ainda não existe.")
+        return
+
+    restored = 0
+    async for message in staff_channel.history(limit=1000):
+        if message.author.id != bot.user.id:
+            continue
+        if "Pedido de disponibilidade para entrevista" not in (message.content or ""):
+            continue
+        ticket_id = ticket_id_from_availability_message(message)
+        if ticket_id is None:
+            continue
+
+        # O message_id associa este botão à candidatura certa mesmo após reiniciar.
+        view = AvailabilityStaffView(ticket_id)
+        bot.add_view(view, message_id=message.id)
+        restored += 1
+
+    print(f"RECUPERAÇÃO AUTOMÁTICA: {restored} pedido(s) de disponibilidade preparados.")
+
+
+_startup_views_registered = False
+
 @bot.event
 async def on_ready():
     global _startup_views_registered
@@ -479,9 +528,13 @@ async def on_ready():
         bot.add_view(RulesAcceptanceView())
         _startup_views_registered = True
 
-    # A recuperação dos botões antigos é feita pelo comando manual
-    # /recuperar_entrevistas, já dentro de uma interação do servidor.
-    print("BOT PRONTO. Usa /recuperar_entrevistas para corrigir mensagens antigas.")
+    # Recupera automaticamente os botões dinâmicos dos pedidos antigos.
+    try:
+        await restore_availability_views()
+    except Exception as exc:
+        print(f"AVISO NA RECUPERAÇÃO AUTOMÁTICA: {type(exc).__name__}: {exc}")
+
+    print("BOT PRONTO. Comandos e painéis carregados.")
 
 @bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
 @app_commands.checks.has_permissions(administrator=True)
@@ -551,7 +604,9 @@ async def recuperar_entrevistas(interaction: discord.Interaction):
             if not isinstance(ticket, discord.TextChannel):
                 missing += 1
                 continue
-            await message.edit(view=AvailabilityStaffView(ticket_id))
+            view = AvailabilityStaffView(ticket_id)
+            await message.edit(view=view)
+            bot.add_view(view, message_id=message.id)
             availability_updated += 1
             continue
         # Cartões de candidatura: remove o botão de entrevista indevido,
