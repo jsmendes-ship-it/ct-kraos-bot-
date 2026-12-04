@@ -567,20 +567,47 @@ async def upsert_panel(channel, marker, content, view):
     await channel.send(content, view=view)
 
 _startup_views_registered = False
+_commands_synced = False
+
+async def restore_availability_views():
+    """Volta a associar cada botão antigo ao ticket correto sem editar mensagens."""
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        print("AVISO: servidor ainda não está na cache; não foi possível restaurar botões antigos.")
+        return
+    channel = await get_text_channel(guild, "📝・avaliação-de-candidatos")
+    if channel is None:
+        print("AVISO: canal de avaliação ainda não existe; sem botões antigos para restaurar.")
+        return
+    restored = 0
+    async for message in channel.history(limit=1000):
+        if message.author.id != bot.user.id:
+            continue
+        if "Pedido de disponibilidade para entrevista" not in (message.content or ""):
+            continue
+        ticket_id = ticket_id_from_availability_message(message)
+        if not ticket_id:
+            continue
+        ticket = guild.get_channel(ticket_id)
+        if not isinstance(ticket, discord.TextChannel):
+            continue
+        bot.add_view(AvailabilityStaffView(ticket_id), message_id=message.id)
+        restored += 1
+    print(f"BOTÕES DE DISPONIBILIDADE RESTAURADOS: {restored}")
 
 @bot.event
 async def on_ready():
-    global _startup_views_registered
+    global _startup_views_registered, _commands_synced
     print(f"Ligado como {bot.user} ({bot.user.id})")
 
-    # Sincroniza os comandos diretamente no servidor configurado.
-    # Não consulta canais nem depende da cache do servidor durante o arranque.
-    try:
-        synced = await bot.tree.sync(guild=guild_obj)
-        print(f"COMANDOS SINCRONIZADOS: {len(synced)}")
-        print("COMANDOS: " + ", ".join(command.name for command in synced))
-    except Exception as exc:
-        print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}")
+    if not _commands_synced:
+        try:
+            synced = await bot.tree.sync(guild=guild_obj)
+            print(f"COMANDOS SINCRONIZADOS: {len(synced)}")
+            print("COMANDOS: " + ", ".join(command.name for command in synced))
+            _commands_synced = True
+        except Exception as exc:
+            print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}")
 
     if not _startup_views_registered:
         bot.add_view(RecruitmentPanel())
@@ -590,9 +617,11 @@ async def on_ready():
         bot.add_view(InterviewResponseView())
         _startup_views_registered = True
 
-    # A recuperação dos botões antigos é feita pelo comando manual
-    # /recuperar_entrevistas, já dentro de uma interação do servidor.
-    print("BOT PRONTO. Usa /recuperar_entrevistas para corrigir mensagens antigas.")
+    try:
+        await restore_availability_views()
+    except Exception as exc:
+        print(f"ERRO AO RESTAURAR BOTÕES DE DISPONIBILIDADE: {type(exc).__name__}: {exc}")
+    print("BOT PRONTO: ligado e pronto a receber interações.")
 
 @bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
 @app_commands.checks.has_permissions(administrator=True)
@@ -662,16 +691,28 @@ async def recuperar_entrevistas(interaction: discord.Interaction):
             if not isinstance(ticket, discord.TextChannel):
                 missing += 1
                 continue
-            await message.edit(view=AvailabilityStaffView(ticket_id))
-            availability_updated += 1
+            has_button = any(
+                getattr(component, "custom_id", None) == "ctk:availability_confirm"
+                for row in message.components for component in row.children
+            )
+            if not has_button:
+                await message.edit(view=AvailabilityStaffView(ticket_id))
+                availability_updated += 1
+                await asyncio.sleep(1.1)  # evita rajadas de PATCH e rate limits do Discord
             continue
         # Cartões de candidatura: remove o botão de entrevista indevido,
         # mantendo apenas Aprovar e Rejeitar.
         if message.embeds and (message.embeds[0].title or "").startswith("Candidatura para avaliação"):
             footer = message.embeds[0].footer.text or ""
             if footer.startswith("ticket_id="):
-                await message.edit(view=ApplicationStaffView())
-                application_fixed += 1
+                has_staff_buttons = any(
+                    getattr(component, "custom_id", None) in {"ctk:approve", "ctk:reject"}
+                    for row in message.components for component in row.children
+                )
+                if not has_staff_buttons:
+                    await message.edit(view=ApplicationStaffView())
+                    application_fixed += 1
+                    await asyncio.sleep(1.1)  # evita rajadas de PATCH e rate limits do Discord
     await interaction.followup.send(
         f"Correção concluída. Pedidos de disponibilidade atualizados: **{availability_updated}**. "
         f"Cartões de candidatura corrigidos (sem botão de entrevista): **{application_fixed}**."
