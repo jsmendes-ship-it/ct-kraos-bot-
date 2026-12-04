@@ -316,7 +316,7 @@ class ApplicationReviewView(discord.ui.View):
 
 class AvailabilityReviewView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
-    @discord.ui.button(label='Marcar entrevista', style=discord.ButtonStyle.primary, emoji='📅', custom_id='ctk:availability_schedule')
+    @discord.ui.button(label='Marcar entrevista', style=discord.ButtonStyle.primary, emoji='📅', custom_id='ctk:availability_confirm')
     async def schedule(self, interaction, button):
         if not is_staff(interaction.user):
             return await interaction.response.send_message('Só a Direção pode marcar entrevistas.', ephemeral=True)
@@ -331,6 +331,8 @@ class InterviewResponseView(discord.ui.View):
     async def _candidate_only(self, interaction):
         topic = interaction.channel.topic or ''
         m = re.search(r'CTK_CANDIDATE_ID=(\d+)', topic)
+        if not m:
+            m = re.search(r'\bID (\d+)\b', topic)
         return bool(m and int(m.group(1)) == interaction.user.id)
     @discord.ui.button(label='ACEITAR ENTREVISTA', style=discord.ButtonStyle.success, emoji='✅', custom_id='ctk:interview_accept')
     async def accept(self, interaction, button):
