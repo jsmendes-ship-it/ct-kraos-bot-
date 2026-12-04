@@ -126,7 +126,7 @@ async def get_or_create_voice(guild, ticket, candidate):
     return await guild.create_voice_channel(voice_name, category=category, overwrites=overwrites,
                                             reason=f'Sala de entrevista para {candidate}')
 
-async def resolve_ticket(guild, message):
+def resolve_ticket(guild, message):
     # Mensagem de disponibilidade contém sempre a menção textual ao canal privado.
     match = re.search(r'Canal privado:\s*<#(\d+)>', message.content or '')
     if match:
@@ -325,11 +325,22 @@ class AvailabilityReviewView(discord.ui.View):
     async def schedule(self, interaction, button):
         if not is_staff(interaction.user):
             return await interaction.response.send_message('Só a Direção pode marcar entrevistas.', ephemeral=True)
-        ticket = await resolve_ticket(interaction.guild, interaction.message)
+        # Não fazer qualquer await antes de abrir o modal: a primeira resposta
+        # ao clique tem de ser send_modal dentro do prazo de 3 segundos.
+        log.info('Clique em Marcar entrevista recebido | user=%s | message=%s',
+                 interaction.user.id, interaction.message.id if interaction.message else 'sem-mensagem')
+        ticket = resolve_ticket(interaction.guild, interaction.message)
         if ticket is None:
-            return await interaction.response.send_message('Não consegui identificar o ticket do candidato nesta mensagem.', ephemeral=True)
-        # Modal imediato, sem chamadas à API antes da resposta.
-        await interaction.response.send_modal(ScheduleModal(ticket.id))
+            return await interaction.response.send_message(
+                'Não consegui identificar o canal privado do candidato nesta mensagem. '
+                'Confirma que a mensagem contém “Canal privado: #...”.', ephemeral=True
+            )
+        try:
+            await interaction.response.send_modal(ScheduleModal(ticket.id))
+            log.info('Modal de entrevista aberto | ticket=%s | user=%s', ticket.id, interaction.user.id)
+        except discord.HTTPException:
+            log.exception('Falha ao abrir modal de entrevista | ticket=%s | user=%s', ticket.id, interaction.user.id)
+            raise
 
 class InterviewResponseView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
