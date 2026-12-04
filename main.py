@@ -420,14 +420,6 @@ class ApplicationStaffView(discord.ui.View):
             await ticket.send("A direção decidiu não avançar com a tua candidatura. Obrigado pelo teu interesse na CT KRAOS.")
         await interaction.response.edit_message(content=f"❌ Candidatura rejeitada por {interaction.user.mention}.", embed=None, view=None)
 
-    @discord.ui.button(label="Confirmar entrevista", style=discord.ButtonStyle.primary, emoji="📅", custom_id="ctk:confirm_interview")
-    async def confirm_interview(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not staff_member(interaction.user):
-            return await interaction.response.send_message("Só a direção pode confirmar entrevistas.", ephemeral=True)
-        ticket_id = self.get_ticket_id(interaction)
-        if not ticket_id:
-            return await interaction.response.send_message("Não consegui identificar o canal privado.", ephemeral=True)
-        await interaction.response.send_modal(ConfirmInterviewModal(ticket_id))
 
 class RecruitmentPanel(discord.ui.View):
     def __init__(self):
@@ -529,7 +521,7 @@ async def publicar_paineis(interaction: discord.Interaction):
     )
 
 
-@bot.tree.command(name="recuperar_entrevistas", description="Adiciona o botão de marcação aos pedidos de disponibilidade já recebidos", guild=guild_obj)
+@bot.tree.command(name="recuperar_entrevistas", description="Corrige cartões antigos e ativa marcação nos pedidos de disponibilidade recebidos", guild=guild_obj)
 async def recuperar_entrevistas(interaction: discord.Interaction):
     if not staff_member(interaction.user):
         return await interaction.response.send_message("Só a Direção pode executar esta ação.", ephemeral=True)
@@ -537,24 +529,37 @@ async def recuperar_entrevistas(interaction: discord.Interaction):
     channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
     if channel is None:
         return await interaction.followup.send("Não encontrei o canal de avaliação de candidatos.", ephemeral=True)
-    updated = 0
+    availability_updated = 0
+    application_fixed = 0
     missing = 0
     async for message in channel.history(limit=1000):
-        if message.author.id != bot.user.id or "Pedido de disponibilidade para entrevista" not in (message.content or ""):
+        if message.author.id != bot.user.id:
             continue
-        ticket_id = ticket_id_from_availability_message(message)
-        if not ticket_id:
-            missing += 1
+        content = message.content or ""
+        # Pedidos antigos de disponibilidade: acrescenta o botão só aqui.
+        if "Pedido de disponibilidade para entrevista" in content:
+            ticket_id = ticket_id_from_availability_message(message)
+            if not ticket_id:
+                missing += 1
+                continue
+            ticket = interaction.guild.get_channel(ticket_id)
+            if not isinstance(ticket, discord.TextChannel):
+                missing += 1
+                continue
+            await message.edit(view=AvailabilityStaffView(ticket_id))
+            availability_updated += 1
             continue
-        ticket = interaction.guild.get_channel(ticket_id)
-        if not isinstance(ticket, discord.TextChannel):
-            missing += 1
-            continue
-        await message.edit(view=AvailabilityStaffView(ticket_id))
-        updated += 1
+        # Cartões de candidatura: remove o botão de entrevista indevido,
+        # mantendo apenas Aprovar e Rejeitar.
+        if message.embeds and (message.embeds[0].title or "").startswith("Candidatura para avaliação"):
+            footer = message.embeds[0].footer.text or ""
+            if footer.startswith("ticket_id="):
+                await message.edit(view=ApplicationStaffView())
+                application_fixed += 1
     await interaction.followup.send(
-        f"Concluído: {updated} pedido(s) antigo(s) atualizado(s) com o botão **Marcar entrevista**."
-        + (f" Não foi possível associar {missing} mensagem(ns) a um canal privado." if missing else ""),
+        f"Correção concluída. Pedidos de disponibilidade atualizados: **{availability_updated}**. "
+        f"Cartões de candidatura corrigidos (sem botão de entrevista): **{application_fixed}**."
+        + (f" Não foi possível associar {missing} pedido(s) a um canal privado." if missing else ""),
         ephemeral=True
     )
 
