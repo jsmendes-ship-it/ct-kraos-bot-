@@ -55,6 +55,7 @@ class CTKraosBot(commands.Bot):
         self.add_view(CandidateTicketView())
         self.add_view(ApplicationReviewView())
         self.add_view(AvailabilityReviewView())
+        log.info('VISTA PERSISTENTE REGISTADA: ctk:availability_confirm')
         self.add_view(InterviewResponseView())
         try:
             synced = await self.tree.sync(guild=GUILD_REF)
@@ -229,7 +230,11 @@ class ScheduleModal(discord.ui.Modal, title='Marcar entrevista'):
             ticket = guild.get_channel(self.ticket_id) if guild else None
             if not isinstance(ticket, discord.TextChannel):
                 return await interaction.followup.send('Não encontrei o canal privado desta candidatura.', ephemeral=True)
-            candidate_id_match = re.search(r'CTK_CANDIDATE_ID=(\d+)', ticket.topic or '')
+            # Compatibilidade com tickets criados pelas versões anteriores do bot.
+            topic = ticket.topic or ''
+            candidate_id_match = re.search(r'CTK_CANDIDATE_ID=(\d+)', topic)
+            if candidate_id_match is None:
+                candidate_id_match = re.search(r'\bID (\d+)\b', topic)
             candidate_id = int(candidate_id_match.group(1)) if candidate_id_match else None
             candidate = guild.get_member(candidate_id) if candidate_id else None
             if candidate is None and candidate_id:
@@ -448,9 +453,18 @@ async def publicar_paineis(interaction):
 
 @bot.tree.command(name='recuperar_entrevistas', description='Reativa botões nos pedidos de disponibilidade antigos', guild=GUILD_REF)
 async def recuperar_entrevistas(interaction):
+    # Reconhecer a interação é a primeira operação: não fazer verificações,
+    # leituras de canais ou outras tarefas antes da resposta inicial ao Discord.
+    try:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+    except discord.NotFound:
+        log.warning('Interação /recuperar_entrevistas já expirou antes do defer; não foram alteradas mensagens.')
+        return
+    except discord.HTTPException:
+        log.exception('Falha ao reconhecer a interação /recuperar_entrevistas')
+        return
     if not is_staff(interaction.user):
-        return await interaction.response.send_message('Só a Direção pode executar esta ação.', ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
+        return await interaction.followup.send('Só a Direção pode executar esta ação.', ephemeral=True)
     channel = get_text(interaction.guild, STAFF_CHANNEL)
     if not channel:
         return await interaction.followup.send('Não encontrei o canal de avaliação de candidatos.', ephemeral=True)
@@ -461,9 +475,17 @@ async def recuperar_entrevistas(interaction):
                 continue
             if not re.search(r'Canal privado:\s*<#\d+>', message.content or ''):
                 continue
-            await message.edit(view=AvailabilityReviewView())
-            updated += 1
-            await asyncio.sleep(0.35)  # evita rate limits ao recuperar mensagens antigas
+            # As views persistentes são registadas em setup_hook. Só editar a mensagem
+            # quando o botão não tem já o custom_id esperado, evitando PATCH repetidos.
+            has_expected_button = any(
+                getattr(component, 'custom_id', None) == 'ctk:availability_confirm'
+                for row in (message.components or [])
+                for component in getattr(row, 'children', [])
+            )
+            if not has_expected_button:
+                await message.edit(view=AvailabilityReviewView())
+                updated += 1
+                await asyncio.sleep(0.5)
         await interaction.followup.send(f'Recuperação concluída. Pedidos atualizados: **{updated}**.', ephemeral=True)
     except Exception:
         log.exception('Erro ao recuperar entrevistas')
