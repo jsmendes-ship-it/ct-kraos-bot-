@@ -1,744 +1,489 @@
-# CT KRAOS — BOT COMPLETO
-# Requisitos: Python 3.10+ e discord.py 2.x
-# Instalar: py -m pip install -U discord.py
-#
-# Antes de executar:
-# 1) Cria a aplicação/bot no Discord Developer Portal.
-# 2) Ativa "Server Members Intent" em Bot > Privileged Gateway Intents.
-# 3) Convida o bot com os âmbitos "bot" e "applications.commands".
-# 4) Permissões: Gerir canais, Gerir cargos, Ver canais, Enviar mensagens,
-#    Ler histórico, Usar comandos de aplicação, Incorporar ligações.
-# 5) Coloca o cargo do bot acima dos cargos que ele vai atribuir.
-#
-# O bot cria/atualiza a estrutura prevista sem apagar canais existentes.
-# Os painéis são publicados/atualizados através de /publicar_paineis.
-# Token pedido de forma oculta no arranque; nunca o partilhes.
+# CT KRAOS BOT — implementação reestruturada
+# Python 3.10+ | discord.py 2.x
+# Variáveis Render: DISCORD_BOT_TOKEN e GUILD_ID
 
 import asyncio
 import os
+import re
+import logging
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
-GUILD_ID_TEXT = os.getenv("GUILD_ID", "").strip()
-if not TOKEN:
-    raise RuntimeError("Falta a variável de ambiente DISCORD_BOT_TOKEN no Render.")
-if not GUILD_ID_TEXT:
-    raise RuntimeError("Falta a variável de ambiente GUILD_ID no Render.")
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+log = logging.getLogger('ct-kraos')
+
+TOKEN = os.getenv('DISCORD_BOT_TOKEN', '').strip()
 try:
-    GUILD_ID = int(GUILD_ID_TEXT)
-except ValueError as exc:
-    raise RuntimeError("A variável GUILD_ID tem de conter o ID numérico do servidor Discord.") from exc
+    GUILD_ID = int(os.getenv('GUILD_ID', '').strip())
+except (TypeError, ValueError):
+    raise RuntimeError('A variável GUILD_ID tem de conter o ID numérico do servidor Discord.')
+if not TOKEN:
+    raise RuntimeError('Falta a variável DISCORD_BOT_TOKEN no Render.')
 
-# Altera estes textos se quiseres personalizar o regulamento.
-REGULAMENTO_TEXTO = (
-    "📜 **REGULAMENTO OFICIAL — CT KRAOS**\n\n"
-    "1. Respeitar todos os membros, adversários e equipa técnica.\n"
-    "2. Não são permitidos insultos, discriminação, ameaças, assédio ou toxicidade.\n"
-    "3. Cumprir horários, convocatórias e decisões desportivas da equipa técnica.\n"
-    "4. Comunicar antecipadamente faltas e indisponibilidades.\n"
-    "5. Jogar em equipa, respeitar posições, táticas e instruções do treinador.\n"
-    "6. Não divulgar conversas, estratégias ou informação privada do clube.\n"
-    "7. A direção pode aplicar medidas proporcionais em caso de incumprimento.\n\n"
-    "Lê o regulamento. Quando estiveres pronto, carrega em **ACEITO O REGULAMENTO**."
+GUILD_REF = discord.Object(id=GUILD_ID)
+CAT_TICKETS = '05 — ENTREVISTAS PRIVADAS'
+STAFF_CHANNEL = '📝・avaliação-de-candidatos'
+ROLE_STAFF = ['👑 Presidente', '⚽ Diretor Desportivo', '🧠 Treinador Principal', '🧩 Treinador Adjunto']
+ROLE_TEAM = ROLE_STAFF + ['🎖️ Capitão', '⚽ Jogador CT KRAOS']
+ROLE_CANDIDATE = '📝 Candidato'
+ROLE_INTEGRATION = '📜 Em Integração'
+ROLE_PLAYER = '⚽ Jogador CT KRAOS'
+
+RULES = (
+    '📜 **REGULAMENTO OFICIAL — CT KRAOS**\n\n'
+    '1. Respeitar todos os membros, adversários e equipa técnica.\n'
+    '2. Não são permitidos insultos, discriminação, ameaças, assédio ou toxicidade.\n'
+    '3. Cumprir horários, convocatórias e decisões desportivas da equipa técnica.\n'
+    '4. Comunicar antecipadamente faltas e indisponibilidades.\n'
+    '5. Jogar em equipa, respeitar posições, táticas e instruções do treinador.\n'
+    '6. Não divulgar conversas, estratégias ou informação privada do clube.\n'
+    '7. A direção pode aplicar medidas proporcionais em caso de incumprimento.\n\n'
+    'Lê o regulamento e confirma a aceitação no canal indicado.'
 )
-
-ROLE_NAMES = [
-    "👑 Presidente", "⚽ Diretor Desportivo", "🧠 Treinador Principal",
-    "🧩 Treinador Adjunto", "🎖️ Capitão", "⚽ Jogador CT KRAOS",
-    "📜 Em Integração", "📝 Candidato",
-]
-STAFF_NAMES = ROLE_NAMES[:4]
-TEAM_NAMES = ROLE_NAMES[:6]
-CANDIDATE_ROLE = "📝 Candidato"
-INTEGRATION_ROLE = "📜 Em Integração"
-PLAYER_ROLE = "⚽ Jogador CT KRAOS"
-
-CATEGORY_CHANNELS = {
-    "01 — RECRUTAMENTO": [
-        ("text", "📋・candidatura-ao-clube"),
-        ("text", "🎟️・marcar-entrevista"),
-    ],
-    "02 — INTEGRAÇÃO": [
-        ("text", "📜・regulamento-oficial"),
-        ("text", "✅・aceitação-do-regulamento"),
-    ],
-    "03 — BALNEÁRIO": [
-        ("text", "📢・informações-do-clube"),
-        ("text", "👥・plantel"),
-        ("text", "💬・chat-da-equipa"),
-        ("text", "❓・dúvidas"),
-        ("text", "📅・calendário-e-treinos"),
-        ("text", "📣・convocatórias"),
-        ("text", "🏆・competições-e-resultados"),
-        ("voice", "🎮・sala-de-treino"),
-        ("voice", "🔊・sala-de-jogo"),
-    ],
-    "04 — DIREÇÃO": [
-        ("text", "🛡️・chat-da-direção"),
-        ("text", "📋・reuniões"),
-        ("text", "⚖️・decisões"),
-        ("text", "📈・avaliação-de-jogadores"),
-        ("text", "📝・avaliação-de-candidatos"),
-        ("text", "👥・gestão-do-plantel"),
-        ("voice", "🎙️・sala-da-staff"),
-    ],
-    "05 — ENTREVISTAS PRIVADAS": [],
-}
 
 intents = discord.Intents.default()
 intents.guilds = True
 intents.members = True
 intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
-guild_obj = discord.Object(id=GUILD_ID)
 
-def staff_member(member: discord.Member) -> bool:
-    return member.guild_permissions.administrator or any(
-        role.name in STAFF_NAMES for role in member.roles
+class CTKraosBot(commands.Bot):
+    async def setup_hook(self):
+        # Views com custom_id fixo: botões antigos continuam ativos após reinícios.
+        self.add_view(RecruitmentView())
+        self.add_view(RulesView())
+        self.add_view(CandidateTicketView())
+        self.add_view(ApplicationReviewView())
+        self.add_view(AvailabilityReviewView())
+        self.add_view(InterviewResponseView())
+        try:
+            synced = await self.tree.sync(guild=GUILD_REF)
+            log.info('COMANDOS SINCRONIZADOS: %s | %s', len(synced), ', '.join(c.name for c in synced))
+        except Exception:
+            log.exception('Falha ao sincronizar comandos')
+
+bot = CTKraosBot(command_prefix='!', intents=intents)
+
+# ---------- Helpers ----------
+def is_staff(member):
+    return isinstance(member, discord.Member) and (
+        member.guild_permissions.administrator or any(r.name in ROLE_STAFF for r in member.roles)
     )
 
-def role_by_name(guild, name):
+def get_role(guild, name):
     return discord.utils.get(guild.roles, name=name)
 
-async def ensure_role(guild, name):
-    role = role_by_name(guild, name)
-    # Migra o cargo antigo sem criar um duplicado.
-    if role is None and name == "⚽ Jogador CT KRAOS":
-        old_role = role_by_name(guild, "⚽ Jogador CTKRAOS")
-        if old_role is not None:
-            role = await old_role.edit(name=name, reason="Correção do nome oficial CT KRAOS")
-    if role is None:
-        role = await guild.create_role(name=name, reason="Configuração CT KRAOS")
-    return role
-
-async def ensure_category(guild, name, overwrites):
-    category = discord.utils.get(guild.categories, name=name)
-    if category is None:
-        category = await guild.create_category(name=name, overwrites=overwrites)
-    else:
-        await category.edit(overwrites=overwrites)
-    return category
-
-def overwrites_for(guild, roles, access):
-    everyone = guild.default_role
-    if access == "public":
-        return {everyone: discord.PermissionOverwrite(view_channel=True)}
-    result = {everyone: discord.PermissionOverwrite(view_channel=False)}
-    if access == "integration":
-        names = STAFF_NAMES + [INTEGRATION_ROLE]
-    elif access == "team":
-        names = TEAM_NAMES
-    elif access == "staff":
-        names = STAFF_NAMES
-    elif access == "tickets":
-        names = STAFF_NAMES
-    else:
-        names = STAFF_NAMES
-    for name in names:
-        role = roles.get(name)
-        if role:
-            result[role] = discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, read_message_history=True,
-                connect=True, speak=True
-            )
-    return result
-
-async def get_text_channel(guild, name):
+def get_text(guild, name):
     return discord.utils.get(guild.text_channels, name=name)
 
-async def ensure_structure(guild):
-    roles = {}
-    for name in ROLE_NAMES:
-        roles[name] = await ensure_role(guild, name)
+def safe_channel_name(value):
+    value = re.sub(r'[^a-z0-9-]+', '-', value.lower())
+    return re.sub(r'-+', '-', value).strip('-')[:40] or 'candidato'
 
-    access_map = {
-        "01 — RECRUTAMENTO": "public",
-        "02 — INTEGRAÇÃO": "integration",
-        "03 — BALNEÁRIO": "team",
-        "04 — DIREÇÃO": "staff",
-        "05 — ENTREVISTAS PRIVADAS": "tickets",
-    }
-    categories = {}
-    for cat_name, specs in CATEGORY_CHANNELS.items():
-        cat = await ensure_category(
-            guild, cat_name, overwrites_for(guild, roles, access_map[cat_name])
-        )
-        categories[cat_name] = cat
-        for kind, channel_name in specs:
-            existing = discord.utils.get(guild.channels, name=channel_name)
-            if existing is None:
-                if kind == "voice":
-                    await guild.create_voice_channel(channel_name, category=cat)
-                else:
-                    await guild.create_text_channel(channel_name, category=cat)
-            else:
-                await existing.edit(category=cat, sync_permissions=True)
+async def ensure_role(guild, name):
+    role = get_role(guild, name)
+    if role is None and name == ROLE_PLAYER:
+        old = get_role(guild, '⚽ Jogador CTKRAOS')
+        if old:
+            role = await old.edit(name=name, reason='Uniformização do cargo CT KRAOS')
+    return role or await guild.create_role(name=name, reason='Configuração CT KRAOS')
 
-    # Recrutamento aberto a todos; ticket/canais de direção são privados.
-    return roles, categories
+async def ensure_category(guild, name, overwrites=None):
+    cat = discord.utils.get(guild.categories, name=name)
+    if cat is None:
+        return await guild.create_category(name, overwrites=overwrites or {})
+    if overwrites is not None:
+        await cat.edit(overwrites=overwrites)
+    return cat
 
-async def set_member_role(member, add_name=None, remove_names=()):
-    if add_name:
-        role = role_by_name(member.guild, add_name)
+async def set_roles(member, add=None, remove=()):
+    if add:
+        role = get_role(member.guild, add)
         if role and role not in member.roles:
-            await member.add_roles(role, reason="Progressão de recrutamento CT KRAOS")
-    remove = [r for r in member.roles if r.name in remove_names]
-    if remove:
-        await member.remove_roles(*remove, reason="Progressão de recrutamento CT KRAOS")
+            await member.add_roles(role, reason='Progressão de recrutamento CT KRAOS')
+    old = [r for r in member.roles if r.name in remove]
+    if old:
+        await member.remove_roles(*old, reason='Progressão de recrutamento CT KRAOS')
 
-class CandidateModal(discord.ui.Modal, title="Candidatura — CT KRAOS"):
-    nome = discord.ui.TextInput(label="Nome do jogador", max_length=80)
-    ea_id = discord.ui.TextInput(label="ID EA", max_length=80)
-    idade = discord.ui.TextInput(label="Idade", placeholder="Indica a tua idade", max_length=3)
-    posicao = discord.ui.TextInput(label="Posição principal", max_length=50)
-    secundarias = discord.ui.TextInput(label="Posições secundárias", max_length=100, required=False)
+async def get_or_create_voice(guild, ticket, candidate):
+    category = discord.utils.get(guild.categories, name=CAT_TICKETS)
+    if category is None:
+        category = await ensure_category(guild, CAT_TICKETS)
+    voice_name = f'entrevista-{safe_channel_name(candidate.name)}'
+    existing = discord.utils.get(category.voice_channels, name=voice_name)
+    if existing:
+        return existing
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False, connect=False),
+        candidate: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True),
+        guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True, manage_channels=True),
+    }
+    for role_name in ROLE_STAFF:
+        role = get_role(guild, role_name)
+        if role:
+            overwrites[role] = discord.PermissionOverwrite(view_channel=True, connect=True, speak=True)
+    return await guild.create_voice_channel(voice_name, category=category, overwrites=overwrites,
+                                            reason=f'Sala de entrevista para {candidate}')
 
-    async def on_submit(self, interaction: discord.Interaction):
+async def resolve_ticket(guild, message):
+    # Mensagem de disponibilidade contém sempre a menção textual ao canal privado.
+    match = re.search(r'Canal privado:\s*<#(\d+)>', message.content or '')
+    if match:
+        channel = guild.get_channel(int(match.group(1)))
+        if isinstance(channel, discord.TextChannel):
+            return channel
+    return None
+
+async def respond_error(interaction, message):
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+    except discord.HTTPException:
+        log.exception('Não foi possível responder à interação')
+
+# ---------- Modals ----------
+class ApplicationModal(discord.ui.Modal, title='Candidatura — CT KRAOS'):
+    player_name = discord.ui.TextInput(label='Nome do jogador', max_length=80)
+    ea_id = discord.ui.TextInput(label='ID EA', max_length=80)
+    age = discord.ui.TextInput(label='Idade', placeholder='Indica a tua idade', max_length=3)
+    position = discord.ui.TextInput(label='Posição principal', max_length=50)
+    secondary = discord.ui.TextInput(label='Posições secundárias', max_length=100, required=False)
+
+    async def on_submit(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         if guild is None:
-            return await interaction.followup.send("Este formulário só funciona no servidor.", ephemeral=True)
-
-        cat = discord.utils.get(guild.categories, name="05 — ENTREVISTAS PRIVADAS")
-        if cat is None:
-            cat = await guild.create_category("05 — ENTREVISTAS PRIVADAS")
-
-        bot_member = guild.me
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(view_channel=False),
-            interaction.user: discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, read_message_history=True
-            ),
-            bot_member: discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, manage_channels=True,
-                read_message_history=True
-            ),
-        }
-        for role_name in STAFF_NAMES:
-            role = role_by_name(guild, role_name)
-            if role:
-                overwrites[role] = discord.PermissionOverwrite(
-                    view_channel=True, send_messages=True, read_message_history=True
-                )
-
-        safe_name = "".join(c.lower() if c.isalnum() else "-" for c in interaction.user.name)
-        safe_name = "-".join(part for part in safe_name.split("-") if part)[:35] or "candidato"
-        channel = await guild.create_text_channel(
-            name=f"candidatura-{safe_name}", category=cat, overwrites=overwrites,
-            topic=f"Candidatura de {interaction.user} | ID {interaction.user.id}"
-        )
-        # O Discord não permite que o bot atribua cargos ao proprietário do servidor.
-        # O proprietário mantém acesso ao ticket e a candidatura continua normalmente.
-        if interaction.user.id != guild.owner_id:
-            await set_member_role(interaction.user, CANDIDATE_ROLE)
-
-        embed = discord.Embed(
-            title="Nova candidatura — CT KRAOS",
-            description=f"Candidato: {interaction.user.mention}\nID Discord: `{interaction.user.id}`",
-            color=discord.Color.blue()
-        )
-        embed.add_field(name="Nome do jogador", value=str(self.nome), inline=False)
-        embed.add_field(name="ID EA", value=str(self.ea_id), inline=True)
-        embed.add_field(name="Idade", value=str(self.idade), inline=True)
-        embed.add_field(name="Posição principal", value=str(self.posicao), inline=True)
-        embed.add_field(name="Posições secundárias", value=str(self.secundarias) or "Não indicado", inline=False)
-        embed.set_footer(text="A direção pode aprovar, rejeitar ou pedir marcação de entrevista.")
-        await channel.send(
-            content=(f"{interaction.user.mention} A tua candidatura foi recebida. "
-                     "A direção irá analisá-la. Se for aprovada, aparecerá aqui a opção para marcar entrevista.") ,
-            embed=embed
-        )
-
-        staff_channel = await get_text_channel(guild, "📝・avaliação-de-candidatos")
-        if staff_channel is None:
-            staff_channel = await guild.create_text_channel(
-                "📝・avaliação-de-candidatos",
-                category=discord.utils.get(guild.categories, name="04 — DIREÇÃO")
-            )
-        staff_embed = discord.Embed(
-            title="Candidatura para avaliação — CT KRAOS",
-            description=(f"Candidato: {interaction.user.mention}\n"
-                         f"Nome: **{self.nome}** | ID EA: **{self.ea_id}**\n"
-                         f"Idade: **{self.idade}** | Posição: **{self.posicao}**\n"
-                         f"Secundárias: **{self.secundarias or 'Não indicado'}**\n"
-                         f"[Abrir canal privado da candidatura](https://discord.com/channels/{guild.id}/{channel.id})"),
-            color=discord.Color.gold()
-        )
-        staff_embed.set_footer(text=f"ticket_id={channel.id}")
-        await staff_channel.send(embed=staff_embed, view=ApplicationStaffView())
-        await interaction.followup.send(
-            f"Candidatura enviada! A direção continuará o processo em {channel.mention}.",
-            ephemeral=True
-        )
-
-class ScheduleModal(discord.ui.Modal, title="Marcar entrevista"):
-    disponibilidade = discord.ui.TextInput(
-        label="Dias e horários em que estás disponível",
-        style=discord.TextStyle.paragraph, max_length=400,
-        placeholder="Ex.: terça depois das 20h; quinta entre 19h e 22h"
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not isinstance(interaction.channel, discord.TextChannel):
-            return await interaction.response.send_message("Usa este formulário no teu canal privado.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        staff_channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
-        if staff_channel:
-            await staff_channel.send(
-                f"📅 **Pedido de disponibilidade para entrevista**\n"
-                f"Candidato: {interaction.user.mention}\n"
-                f"Canal privado: {interaction.channel.mention}\n"
-                f"Disponibilidade: {self.disponibilidade}",
-                view=AvailabilityStaffView(interaction.channel.id)
-            )
-        await interaction.channel.send(
-            f"📅 {interaction.user.mention}, recebemos a tua disponibilidade. "
-            "A direção irá confirmar a data e a hora neste canal."
-        )
-        await interaction.followup.send("Disponibilidade enviada à direção.", ephemeral=True)
-
-class TicketCandidateView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="Marcar entrevista", style=discord.ButtonStyle.primary, emoji="📅", custom_id="ctk:request_interview")
-    async def schedule(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(ScheduleModal())
-
-async def get_or_create_interview_voice_channel(guild: discord.Guild, ticket: discord.TextChannel):
-    """Cria/reutiliza uma sala de voz privada para este candidato e a Direção."""
-    topic = ticket.topic or ""
-    try:
-        candidate_id = int(topic.rsplit("ID ", 1)[1])
-    except (IndexError, ValueError):
-        raise ValueError("Não consegui identificar o candidato no canal privado.")
-
-    category = ticket.category
-    if category is None:
-        category = discord.utils.get(guild.categories, name="05 — ENTREVISTAS PRIVADAS")
-    if category is None:
-        category = await guild.create_category("05 — ENTREVISTAS PRIVADAS")
-
-    # Reutiliza a sala se a Direção remarcar a entrevista.
-    existing = discord.utils.find(
-        lambda ch: isinstance(ch, discord.VoiceChannel)
-        and ch.category_id == category.id
-        and (ch.topic or "") == f"ct_kraos_ticket_id={ticket.id}",
-        guild.channels
-    )
-    if existing:
-        return existing
-
-    candidate = guild.get_member(candidate_id)
-    if candidate is None:
+            return await interaction.followup.send('Este formulário só funciona no servidor.', ephemeral=True)
         try:
-            candidate = await guild.fetch_member(candidate_id)
-        except discord.NotFound:
-            raise ValueError("O candidato já não está no servidor Discord.")
-
-    overwrites = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=False, connect=False),
-        guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, manage_channels=True),
-        candidate: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True),
-    }
-    for role_name in STAFF_NAMES:
-        role = role_by_name(guild, role_name)
-        if role:
-            overwrites[role] = discord.PermissionOverwrite(
-                view_channel=True, connect=True, speak=True
+            category = discord.utils.get(guild.categories, name=CAT_TICKETS) or await ensure_category(guild, CAT_TICKETS)
+            candidate = interaction.user
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                candidate: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+            }
+            if guild.me:
+                overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, manage_channels=True)
+            for role_name in ROLE_STAFF:
+                role = get_role(guild, role_name)
+                if role:
+                    overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+            ticket = await guild.create_text_channel(
+                f'candidatura-{safe_channel_name(candidate.name)}', category=category,
+                overwrites=overwrites, topic=f'CTK_CANDIDATE_ID={candidate.id}; candidatura de {candidate}'
             )
+            if candidate.id != guild.owner_id:
+                await set_roles(candidate, add=ROLE_CANDIDATE)
+            embed = discord.Embed(title='Candidatura para avaliação — CT KRAOS', color=discord.Color.gold())
+            embed.description = (
+                f'Candidato: {candidate.mention}\nNome: **{self.player_name.value}** | ID EA: **{self.ea_id.value}**\n'
+                f'Idade: **{self.age.value}** | Posição: **{self.position.value}**\n'
+                f'Secundárias: **{self.secondary.value or "Não indicado"}**\n'
+                f'[Abrir canal privado da candidatura]({ticket.jump_url})'
+            )
+            embed.set_footer(text=f'ticket_id={ticket.id}')
+            await ticket.send(f'{candidate.mention} A tua candidatura foi recebida. A Direção irá analisá-la.')
+            staff_channel = get_text(guild, STAFF_CHANNEL)
+            if staff_channel:
+                await staff_channel.send(embed=embed, view=ApplicationReviewView())
+            await interaction.followup.send(f'Candidatura enviada. A Direção continuará o processo em {ticket.mention}.', ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send('O bot não tem permissões para criar o canal ou atribuir cargos. Verifica as permissões e a hierarquia.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao receber candidatura')
+            await interaction.followup.send('Ocorreu um erro ao criar a candidatura. A Direção deve verificar os logs.', ephemeral=True)
 
-    safe_name = "".join(c.lower() if c.isalnum() else "-" for c in candidate.display_name)
-    safe_name = "-".join(part for part in safe_name.split("-") if part)[:24] or "candidato"
-    return await guild.create_voice_channel(
-        name=f"entrevista-{safe_name}",
-        category=category,
-        overwrites=overwrites,
-        user_limit=5,
-        reason=f"Sala privada de entrevista CT KRAOS — ticket {ticket.id}",
-        rtc_region=None
-    )
+class AvailabilityModal(discord.ui.Modal, title='Disponibilidade para entrevista'):
+    availability = discord.ui.TextInput(label='Dias e horários disponíveis', style=discord.TextStyle.paragraph,
+                                        max_length=400, placeholder='Ex.: terça depois das 20h; quinta entre 19h e 22h')
+    async def on_submit(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            staff_channel = get_text(interaction.guild, STAFF_CHANNEL)
+            if staff_channel is None:
+                return await interaction.followup.send('Não encontrei o canal de avaliação de candidatos.', ephemeral=True)
+            await staff_channel.send(
+                f'📅 **Pedido de disponibilidade para entrevista**\nCandidato: {interaction.user.mention}\n'
+                f'Canal privado: {interaction.channel.mention}\nDisponibilidade: {self.availability.value}',
+                view=AvailabilityReviewView()
+            )
+            await interaction.channel.send(f'📅 {interaction.user.mention}, recebemos a tua disponibilidade. A Direção irá propor uma data e hora neste canal.')
+            await interaction.followup.send('Disponibilidade enviada à Direção.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao enviar disponibilidade')
+            await interaction.followup.send('Não foi possível enviar a disponibilidade. A Direção foi informada nos logs.', ephemeral=True)
 
-
-class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
-    def __init__(self, ticket_id: int):
+class ScheduleModal(discord.ui.Modal, title='Marcar entrevista'):
+    date = discord.ui.TextInput(label='Data', placeholder='Ex.: 12/12/2026', max_length=30)
+    time = discord.ui.TextInput(label='Hora (Portugal continental)', placeholder='Ex.: 21:00', max_length=20)
+    place = discord.ui.TextInput(label='Local / plataforma', default='Sala de voz privada CT KRAOS', max_length=100)
+    def __init__(self, ticket_id):
         super().__init__()
         self.ticket_id = ticket_id
-        self.data = discord.ui.TextInput(label="Data", placeholder="Ex.: 12/12/2026", max_length=30)
-        self.time = discord.ui.TextInput(label="Hora (Portugal continental)", placeholder="Ex.: 21:00", max_length=20)
-        self.place = discord.ui.TextInput(label="Local / plataforma", default="Discord — canal de voz CT KRAOS", max_length=100)
-        self.add_item(self.data)
-        self.add_item(self.time)
-        self.add_item(self.place)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not staff_member(interaction.user):
-            return await interaction.response.send_message("Só a direção pode confirmar entrevistas.", ephemeral=True)
-        ticket = interaction.guild.get_channel(self.ticket_id)
-        if not isinstance(ticket, discord.TextChannel):
-            return await interaction.response.send_message("Não encontrei o canal privado desta candidatura.", ephemeral=True)
+    async def on_submit(self, interaction):
+        # Defer imediatamente: criação de canal pode demorar mais de 3 segundos.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            voice_channel = await get_or_create_interview_voice_channel(interaction.guild, ticket)
-        except (ValueError, discord.Forbidden, discord.HTTPException) as exc:
-            return await interaction.response.send_message(
-                f"Não consegui criar a sala de voz privada: {exc}. Verifica se o bot tem Gerir Canais.",
-                ephemeral=True
+            guild = interaction.guild
+            ticket = guild.get_channel(self.ticket_id) if guild else None
+            if not isinstance(ticket, discord.TextChannel):
+                return await interaction.followup.send('Não encontrei o canal privado desta candidatura.', ephemeral=True)
+            candidate_id_match = re.search(r'CTK_CANDIDATE_ID=(\d+)', ticket.topic or '')
+            candidate_id = int(candidate_id_match.group(1)) if candidate_id_match else None
+            candidate = guild.get_member(candidate_id) if candidate_id else None
+            if candidate is None and candidate_id:
+                try:
+                    candidate = await guild.fetch_member(candidate_id)
+                except discord.NotFound:
+                    candidate = None
+            if candidate is None:
+                return await interaction.followup.send('Não consegui identificar o candidato neste ticket.', ephemeral=True)
+            voice = await get_or_create_voice(guild, ticket, candidate)
+            await ticket.send(
+                f'📅 **PROPOSTA DE ENTREVISTA — CT KRAOS**\nCandidato: {candidate.mention}\n'
+                f'**Data:** {self.date.value}\n**Hora:** {self.time.value}\n**Local:** {self.place.value}\n'
+                f'**Sala de voz:** {voice.mention}\n\n'
+                'Confirma se aceitas esta data ou pede outra data nos botões abaixo.',
+                view=InterviewResponseView()
             )
+            staff_channel = get_text(guild, STAFF_CHANNEL)
+            if staff_channel:
+                await staff_channel.send(f'📨 Proposta enviada a {candidate.mention}: **{self.date.value} às {self.time.value}**. Sala: {voice.mention}.')
+            await interaction.followup.send('Proposta enviada ao candidato e sala de voz criada.', ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send('Faltam permissões para criar a sala de voz ou enviar a proposta.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao marcar entrevista')
+            await interaction.followup.send('Não foi possível concluir a marcação. Consulta os logs do Render.', ephemeral=True)
 
-        await ticket.send(
-            f"📅 **PROPOSTA DE ENTREVISTA — CT KRAOS**\n"
-            f"Candidato: {ticket.topic.split(' | ID ')[0].replace('Candidatura de ', '') if ticket.topic else 'candidato'}\n"
-            f"**Data:** {self.data}\n**Hora:** {self.time}\n"
-            f"**Sala de voz privada:** {voice_channel.mention}\n"
-            f"**Local/plataforma:** {self.place}\n\n"
-            "Confirma, por favor, se aceitas esta data e hora. Se não puderes, pede à Direção outra data.",
-            view=InterviewResponseView()
-        )
-        await interaction.response.send_message(
-            f"Proposta enviada ao candidato. Sala de voz privada criada: {voice_channel.mention}",
-            ephemeral=True
-        )
+# ---------- Persistent views ----------
+class RecruitmentView(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='Preencher candidatura', style=discord.ButtonStyle.success, emoji='📝', custom_id='ctk:apply')
+    async def apply(self, interaction, button):
+        await interaction.response.send_modal(ApplicationModal())
 
+class CandidateTicketView(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='Marcar entrevista', style=discord.ButtonStyle.primary, emoji='📅', custom_id='ctk:request_interview')
+    async def schedule(self, interaction, button):
+        # Enviar modal é a primeira operação da interação: não fazer I/O antes.
+        await interaction.response.send_modal(AvailabilityModal())
+
+class ApplicationReviewView(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    def ticket_id(self, interaction):
+        if interaction.message and interaction.message.embeds:
+            footer = interaction.message.embeds[0].footer.text or ''
+            m = re.search(r'ticket_id=(\d+)', footer)
+            return int(m.group(1)) if m else None
+        return None
+    @discord.ui.button(label='Aprovar candidatura', style=discord.ButtonStyle.success, custom_id='ctk:approve')
+    async def approve(self, interaction, button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message('Só a Direção pode aprovar candidaturas.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            ticket = interaction.guild.get_channel(self.ticket_id(interaction)) if self.ticket_id(interaction) else None
+            if not isinstance(ticket, discord.TextChannel):
+                return await interaction.followup.send('Não encontrei o ticket.', ephemeral=True)
+            m = re.search(r'CTK_CANDIDATE_ID=(\d+)', ticket.topic or '')
+            candidate = interaction.guild.get_member(int(m.group(1))) if m else None
+            if candidate and candidate.id != interaction.guild.owner_id:
+                await set_roles(candidate, add=ROLE_INTEGRATION, remove=(ROLE_CANDIDATE,))
+            await ticket.send('✅ **A tua candidatura foi aprovada!**\nUsa o botão abaixo para indicar a tua disponibilidade para entrevista.', view=CandidateTicketView())
+            await interaction.message.edit(content=f'✅ Candidatura aprovada por {interaction.user.mention}.', view=None)
+            await interaction.followup.send('Candidatura aprovada. O candidato já pode indicar a disponibilidade.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao aprovar candidatura')
+            await interaction.followup.send('Erro ao aprovar candidatura. Consulta os logs.', ephemeral=True)
+    @discord.ui.button(label='Rejeitar candidatura', style=discord.ButtonStyle.danger, custom_id='ctk:reject')
+    async def reject(self, interaction, button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message('Só a Direção pode rejeitar candidaturas.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            tid = self.ticket_id(interaction)
+            ticket = interaction.guild.get_channel(tid) if tid else None
+            if isinstance(ticket, discord.TextChannel):
+                await ticket.send('A Direção decidiu não avançar com a tua candidatura. Obrigado pelo interesse na CT KRAOS.')
+            await interaction.message.edit(content=f'❌ Candidatura rejeitada por {interaction.user.mention}.', embed=None, view=None)
+            await interaction.followup.send('Candidatura rejeitada.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao rejeitar candidatura')
+            await interaction.followup.send('Erro ao rejeitar candidatura. Consulta os logs.', ephemeral=True)
+
+class AvailabilityReviewView(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='Marcar entrevista', style=discord.ButtonStyle.primary, emoji='📅', custom_id='ctk:availability_schedule')
+    async def schedule(self, interaction, button):
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message('Só a Direção pode marcar entrevistas.', ephemeral=True)
+        ticket = await resolve_ticket(interaction.guild, interaction.message)
+        if ticket is None:
+            return await interaction.response.send_message('Não consegui identificar o ticket do candidato nesta mensagem.', ephemeral=True)
+        # Modal imediato, sem chamadas à API antes da resposta.
+        await interaction.response.send_modal(ScheduleModal(ticket.id))
 
 class InterviewResponseView(discord.ui.View):
-    """Resposta do candidato à proposta de data/hora; funciona após reinícios."""
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    async def _respond(self, interaction: discord.Interaction, accepted: bool):
-        channel = interaction.channel
-        if not isinstance(channel, discord.TextChannel) or channel.category is None or channel.category.name != "05 — ENTREVISTAS PRIVADAS":
-            return await interaction.response.send_message("Este botão só funciona no canal privado da candidatura.", ephemeral=True)
-        topic = channel.topic or ""
-        try:
-            candidate_id = int(topic.rsplit("ID ", 1)[1])
-        except (IndexError, ValueError):
-            return await interaction.response.send_message("Não consegui identificar o candidato deste canal.", ephemeral=True)
-        if interaction.user.id != candidate_id:
-            return await interaction.response.send_message("Só o candidato pode responder à proposta de entrevista.", ephemeral=True)
-
-        staff_channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
-        if accepted:
-            status = "✅ **ENTREVISTA ACEITE PELO CANDIDATO**"
-            staff_text = f"{status}\nCandidato: {interaction.user.mention}\nCanal privado: {channel.mention}"
-            candidate_text = "\n\n✅ **Confirmaste a entrevista. A Direção foi informada.**"
-        else:
-            status = "🔁 **CANDIDATO PEDIU OUTRA DATA**"
-            staff_text = f"{status}\nCandidato: {interaction.user.mention}\nCanal privado: {channel.mention}\nA Direção deve contactar o candidato para combinar outra data."
-            candidate_text = "\n\n🔁 **Informaste a Direção de que precisas de outra data.** A equipa irá contactar-te."
-
-        if staff_channel:
-            await staff_channel.send(staff_text)
-        original = interaction.message.content if interaction.message else ""
-        await interaction.response.edit_message(content=original + candidate_text, view=None)
-
-    @discord.ui.button(label="Aceitar entrevista", style=discord.ButtonStyle.success, emoji="✅", custom_id="ctk:interview_accept")
-    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._respond(interaction, True)
-
-    @discord.ui.button(label="Pedir outra data", style=discord.ButtonStyle.danger, emoji="🔁", custom_id="ctk:interview_reschedule")
-    async def reschedule(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._respond(interaction, False)
-
-
-class AvailabilityStaffView(discord.ui.View):
-    """Botão de confirmação associado a um pedido de disponibilidade."""
-    def __init__(self, ticket_id: int):
-        super().__init__(timeout=None)
-        self.ticket_id = ticket_id
-
-    @discord.ui.button(
-        label="Marcar entrevista", style=discord.ButtonStyle.primary,
-        emoji="📅", custom_id="ctk:availability_confirm"
-    )
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not staff_member(interaction.user):
-            return await interaction.response.send_message(
-                "Só a Direção pode marcar entrevistas.", ephemeral=True
-            )
-        ticket = interaction.guild.get_channel(self.ticket_id)
-        if not isinstance(ticket, discord.TextChannel):
-            return await interaction.response.send_message(
-                "Não encontrei o canal privado desta candidatura.", ephemeral=True
-            )
-        await interaction.response.send_modal(ConfirmInterviewModal(self.ticket_id))
-
-
-def ticket_id_from_availability_message(message: discord.Message):
-    import re
-    match = re.search(r"Canal privado:\s*<#(\d+)>", message.content or "")
-    return int(match.group(1)) if match else None
-
-
-class ApplicationStaffView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    def get_ticket_id(self, interaction: discord.Interaction):
-        if not interaction.message or not interaction.message.embeds:
-            return None
-        footer = interaction.message.embeds[0].footer.text or ""
-        if footer.startswith("ticket_id="):
-            try:
-                return int(footer.split("=", 1)[1])
-            except ValueError:
-                return None
-        return None
-
-    @discord.ui.button(label="Aprovar candidatura", style=discord.ButtonStyle.success, custom_id="ctk:approve")
-    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not staff_member(interaction.user):
-            return await interaction.response.send_message("Só a direção pode aprovar candidaturas.", ephemeral=True)
-        ticket_id = self.get_ticket_id(interaction)
-        ticket = interaction.guild.get_channel(ticket_id) if ticket_id else None
-        if not isinstance(ticket, discord.TextChannel):
-            return await interaction.response.send_message("Não encontrei o canal privado desta candidatura.", ephemeral=True)
-        member_id = None
-        if ticket.topic and "ID " in ticket.topic:
-            try:
-                member_id = int(ticket.topic.rsplit("ID ", 1)[1])
-            except ValueError:
-                pass
-        member = interaction.guild.get_member(member_id) if member_id else None
+    def __init__(self): super().__init__(timeout=None)
+    async def _candidate_only(self, interaction):
+        topic = interaction.channel.topic or ''
+        m = re.search(r'CTK_CANDIDATE_ID=(\d+)', topic)
+        return bool(m and int(m.group(1)) == interaction.user.id)
+    @discord.ui.button(label='ACEITAR ENTREVISTA', style=discord.ButtonStyle.success, emoji='✅', custom_id='ctk:interview_accept')
+    async def accept(self, interaction, button):
+        if not await self._candidate_only(interaction):
+            return await interaction.response.send_message('Só o candidato pode responder a esta proposta.', ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if member and member.id != interaction.guild.owner_id:
-            try:
-                await set_member_role(member, INTEGRATION_ROLE, (CANDIDATE_ROLE,))
-            except discord.Forbidden:
-                return await interaction.followup.send(
-                    "A candidatura foi aprovada, mas não consegui atribuir o cargo Em Integração. Verifica a hierarquia e a permissão Gerir cargos.",
-                    ephemeral=True
-                )
-        await ticket.send(
-            "✅ **A tua candidatura foi aprovada!**\n"
-            "A próxima etapa é marcar a entrevista. Usa o botão abaixo para indicar a tua disponibilidade.",
-            view=TicketCandidateView()
-        )
-        await interaction.message.edit(content=f"✅ Candidatura aprovada por {interaction.user.mention}.", view=None)
-        note = " O cargo Em Integração não é atribuído automaticamente à conta proprietária do servidor." if member and member.id == interaction.guild.owner_id else ""
-        await interaction.followup.send("Candidatura aprovada. O candidato já pode marcar a entrevista." + note, ephemeral=True)
+        try:
+            await interaction.message.edit(content=(interaction.message.content or '') + '\n\n✅ **Candidato confirmou a entrevista.**', view=None)
+            staff = get_text(interaction.guild, STAFF_CHANNEL)
+            if staff:
+                await staff.send(f'✅ {interaction.user.mention} **ACEITOU** a proposta de entrevista em {interaction.channel.mention}.')
+            await interaction.followup.send('Entrevista aceite. A Direção foi informada.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao aceitar entrevista')
+            await interaction.followup.send('Não foi possível registar a confirmação. Avisa a Direção.', ephemeral=True)
+    @discord.ui.button(label='PEDIR OUTRA DATA', style=discord.ButtonStyle.danger, emoji='🔄', custom_id='ctk:interview_reschedule')
+    async def reschedule(self, interaction, button):
+        if not await self._candidate_only(interaction):
+            return await interaction.response.send_message('Só o candidato pode responder a esta proposta.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await interaction.message.edit(content=(interaction.message.content or '') + '\n\n🔄 **Candidato pediu outra data.**', view=None)
+            staff = get_text(interaction.guild, STAFF_CHANNEL)
+            if staff:
+                await staff.send(f'🔄 {interaction.user.mention} **PEDIU OUTRA DATA** para a entrevista em {interaction.channel.mention}.')
+            await interaction.followup.send('Pedido enviado à Direção.', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao pedir nova data')
+            await interaction.followup.send('Não foi possível registar o pedido. Avisa a Direção.', ephemeral=True)
 
-    @discord.ui.button(label="Rejeitar candidatura", style=discord.ButtonStyle.danger, custom_id="ctk:reject")
-    async def reject(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not staff_member(interaction.user):
-            return await interaction.response.send_message("Só a direção pode rejeitar candidaturas.", ephemeral=True)
-        ticket_id = self.get_ticket_id(interaction)
-        ticket = interaction.guild.get_channel(ticket_id) if ticket_id else None
-        if isinstance(ticket, discord.TextChannel):
-            await ticket.send("A direção decidiu não avançar com a tua candidatura. Obrigado pelo teu interesse na CT KRAOS.")
-        await interaction.response.edit_message(content=f"❌ Candidatura rejeitada por {interaction.user.mention}.", embed=None, view=None)
-
-
-class RecruitmentPanel(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="Preencher candidatura", style=discord.ButtonStyle.success, emoji="📝", custom_id="ctk:apply")
-    async def apply(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(CandidateModal())
-
-class RulesAcceptanceView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="ACEITO O REGULAMENTO", style=discord.ButtonStyle.success, emoji="✅", custom_id="ctk:accept_rules")
-    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+class RulesView(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='ACEITO O REGULAMENTO', style=discord.ButtonStyle.success, emoji='✅', custom_id='ctk:accept_rules')
+    async def accept(self, interaction, button):
         member = interaction.user
-        if not isinstance(member, discord.Member):
-            return await interaction.response.send_message("Não foi possível identificar o membro.", ephemeral=True)
-        if role_by_name(member.guild, INTEGRATION_ROLE) not in member.roles:
-            return await interaction.response.send_message(
-                "Este passo só está disponível a membros em integração, após aprovação da direção.",
-                ephemeral=True
-            )
-        await set_member_role(member, PLAYER_ROLE, (INTEGRATION_ROLE, CANDIDATE_ROLE))
-        await interaction.response.send_message(
-            "✅ Regulamento aceite. Bem-vindo ao plantel CT KRAOS!",
-            ephemeral=True
-        )
+        if not isinstance(member, discord.Member) or get_role(member.guild, ROLE_INTEGRATION) not in member.roles:
+            return await interaction.response.send_message('Este passo só está disponível a membros em integração.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await set_roles(member, add=ROLE_PLAYER, remove=(ROLE_INTEGRATION, ROLE_CANDIDATE))
+            await interaction.followup.send('✅ Regulamento aceite. Bem-vindo ao plantel CT KRAOS!', ephemeral=True)
+        except Exception:
+            log.exception('Erro ao atribuir cargo de jogador')
+            await interaction.followup.send('Não consegui atribuir o cargo. A Direção deve verificar a hierarquia dos cargos.', ephemeral=True)
 
-async def upsert_panel(channel, marker, content, view):
-    async for msg in channel.history(limit=50):
-        if msg.author.id == bot.user.id and marker in (msg.content or ""):
-            await msg.edit(content=content, view=view)
-            return
-    await channel.send(content, view=view)
+# ---------- Commands ----------
+@bot.tree.command(name='configurar', description='Cria/atualiza a estrutura do servidor CT KRAOS', guild=GUILD_REF)
+@app_commands.checks.has_permissions(administrator=True)
+async def configurar(interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    guild = interaction.guild
+    try:
+        roles = {}
+        for name in [ '👑 Presidente', '⚽ Diretor Desportivo', '🧠 Treinador Principal', '🧩 Treinador Adjunto', '🎖️ Capitão', ROLE_PLAYER, ROLE_INTEGRATION, ROLE_CANDIDATE ]:
+            roles[name] = await ensure_role(guild, name)
+        everyone = guild.default_role
+        configs = {
+            '01 — RECRUTAMENTO': (True, []),
+            '02 — INTEGRAÇÃO': (False, ROLE_STAFF + [ROLE_INTEGRATION]),
+            '03 — BALNEÁRIO': (False, ROLE_TEAM),
+            '04 — DIREÇÃO': (False, ROLE_STAFF),
+            CAT_TICKETS: (False, ROLE_STAFF),
+        }
+        categories = {}
+        for name, (public, role_names) in configs.items():
+            ow = {everyone: discord.PermissionOverwrite(view_channel=public)}
+            for role_name in role_names:
+                role = roles.get(role_name)
+                if role:
+                    ow[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, connect=True, speak=True)
+            categories[name] = await ensure_category(guild, name, ow)
+        channel_specs = {
+            '01 — RECRUTAMENTO': [('text','📋・candidatura-ao-clube'),('text','🎟️・marcar-entrevista')],
+            '02 — INTEGRAÇÃO': [('text','📜・regulamento-oficial'),('text','✅・aceitação-do-regulamento')],
+            '03 — BALNEÁRIO': [('text','📢・informações-do-clube'),('text','👥・plantel'),('text','💬・chat-da-equipa'),('text','❓・dúvidas'),('text','📅・calendário-e-treinos'),('text','📣・convocatórias'),('text','🏆・competições-e-resultados'),('voice','🎮・sala-de-treino'),('voice','🔊・sala-de-jogo')],
+            '04 — DIREÇÃO': [('text','🛡️・chat-da-direção'),('text','📋・reuniões'),('text','⚖️・decisões'),('text','📈・avaliação-de-jogadores'),('text',STAFF_CHANNEL),('text','👥・gestão-do-plantel'),('voice','🎙️・sala-da-staff')],
+        }
+        for cat_name, specs in channel_specs.items():
+            for kind, name in specs:
+                existing = discord.utils.get(guild.channels, name=name)
+                if existing is None:
+                    if kind == 'voice':
+                        await guild.create_voice_channel(name, category=categories[cat_name])
+                    else:
+                        await guild.create_text_channel(name, category=categories[cat_name])
+                elif existing.category_id != categories[cat_name].id:
+                    await existing.edit(category=categories[cat_name], reason='Organização CT KRAOS')
+        await interaction.followup.send('Estrutura CT KRAOS verificada/criada. Não foram apagados canais.', ephemeral=True)
+    except discord.Forbidden:
+        await interaction.followup.send('O bot não tem permissões para criar cargos/canais. Verifica permissões e hierarquia.', ephemeral=True)
+    except Exception:
+        log.exception('Erro no comando configurar')
+        await interaction.followup.send('Erro ao configurar. Consulta os logs do Render.', ephemeral=True)
 
-_startup_views_registered = False
-_commands_synced = False
+@bot.tree.command(name='publicar_paineis', description='Publica os painéis de candidatura e regulamento', guild=GUILD_REF)
+@app_commands.checks.has_permissions(administrator=True)
+async def publicar_paineis(interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        guild = interaction.guild
+        recruitment = get_text(guild, '📋・candidatura-ao-clube')
+        rules = get_text(guild, '📜・regulamento-oficial')
+        accept = get_text(guild, '✅・aceitação-do-regulamento')
+        if not all([recruitment, rules, accept]):
+            return await interaction.followup.send('Faltam canais. Executa primeiro /configurar.', ephemeral=True)
+        await recruitment.send('⚽ **CT KRAOS — RECRUTAMENTO OFICIAL**\nPreenche a candidatura. A Direção analisará os dados.', view=RecruitmentView())
+        await rules.send(RULES)
+        await accept.send('Depois de leres o regulamento, confirma a tua aceitação aqui.', view=RulesView())
+        await interaction.followup.send('Painéis publicados.', ephemeral=True)
+    except Exception:
+        log.exception('Erro ao publicar painéis')
+        await interaction.followup.send('Erro ao publicar painéis. Consulta os logs.', ephemeral=True)
 
-async def restore_availability_views():
-    """Volta a associar cada botão antigo ao ticket correto sem editar mensagens."""
-    guild = bot.get_guild(GUILD_ID)
-    if guild is None:
-        print("AVISO: servidor ainda não está na cache; não foi possível restaurar botões antigos.")
-        return
-    channel = await get_text_channel(guild, "📝・avaliação-de-candidatos")
-    if channel is None:
-        print("AVISO: canal de avaliação ainda não existe; sem botões antigos para restaurar.")
-        return
-    restored = 0
-    async for message in channel.history(limit=1000):
-        if message.author.id != bot.user.id:
-            continue
-        if "Pedido de disponibilidade para entrevista" not in (message.content or ""):
-            continue
-        ticket_id = ticket_id_from_availability_message(message)
-        if not ticket_id:
-            continue
-        ticket = guild.get_channel(ticket_id)
-        if not isinstance(ticket, discord.TextChannel):
-            continue
-        bot.add_view(AvailabilityStaffView(ticket_id), message_id=message.id)
-        restored += 1
-    print(f"BOTÕES DE DISPONIBILIDADE RESTAURADOS: {restored}")
+@bot.tree.command(name='recuperar_entrevistas', description='Reativa botões nos pedidos de disponibilidade antigos', guild=GUILD_REF)
+async def recuperar_entrevistas(interaction):
+    if not is_staff(interaction.user):
+        return await interaction.response.send_message('Só a Direção pode executar esta ação.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    channel = get_text(interaction.guild, STAFF_CHANNEL)
+    if not channel:
+        return await interaction.followup.send('Não encontrei o canal de avaliação de candidatos.', ephemeral=True)
+    updated = 0
+    try:
+        async for message in channel.history(limit=500):
+            if message.author.id != bot.user.id or 'Pedido de disponibilidade para entrevista' not in (message.content or ''):
+                continue
+            if not re.search(r'Canal privado:\s*<#\d+>', message.content or ''):
+                continue
+            await message.edit(view=AvailabilityReviewView())
+            updated += 1
+            await asyncio.sleep(0.35)  # evita rate limits ao recuperar mensagens antigas
+        await interaction.followup.send(f'Recuperação concluída. Pedidos atualizados: **{updated}**.', ephemeral=True)
+    except Exception:
+        log.exception('Erro ao recuperar entrevistas')
+        await interaction.followup.send(f'Falha na recuperação depois de atualizar {updated} mensagens. Consulta os logs.', ephemeral=True)
+
+@bot.tree.command(name='fechar_ticket', description='Fecha o ticket privado atual', guild=GUILD_REF)
+async def fechar_ticket(interaction):
+    channel = interaction.channel
+    if not is_staff(interaction.user):
+        return await interaction.response.send_message('Só a Direção pode fechar tickets.', ephemeral=True)
+    if not isinstance(channel, discord.TextChannel) or not channel.category or channel.category.name != CAT_TICKETS:
+        return await interaction.response.send_message('Usa este comando dentro de um ticket de candidatura.', ephemeral=True)
+    await interaction.response.send_message('Ticket fechado. O canal será eliminado em 5 segundos.')
+    await asyncio.sleep(5)
+    await channel.delete(reason=f'Ticket fechado por {interaction.user}')
 
 @bot.event
 async def on_ready():
-    global _startup_views_registered, _commands_synced
-    print(f"Ligado como {bot.user} ({bot.user.id})")
+    log.info('BOT PRONTO: %s (%s)', bot.user, bot.user.id)
 
-    if not _commands_synced:
-        try:
-            synced = await bot.tree.sync(guild=guild_obj)
-            print(f"COMANDOS SINCRONIZADOS: {len(synced)}")
-            print("COMANDOS: " + ", ".join(command.name for command in synced))
-            _commands_synced = True
-        except Exception as exc:
-            print(f"ERRO NA SINCRONIZAÇÃO DOS COMANDOS: {type(exc).__name__}: {exc}")
+@bot.event
+async def on_error(event, *args, **kwargs):
+    log.exception('Erro não tratado no evento %s', event)
 
-    if not _startup_views_registered:
-        bot.add_view(RecruitmentPanel())
-        bot.add_view(ApplicationStaffView())
-        bot.add_view(TicketCandidateView())
-        bot.add_view(RulesAcceptanceView())
-        bot.add_view(InterviewResponseView())
-        _startup_views_registered = True
-
-    try:
-        await restore_availability_views()
-    except Exception as exc:
-        print(f"ERRO AO RESTAURAR BOTÕES DE DISPONIBILIDADE: {type(exc).__name__}: {exc}")
-    print("BOT PRONTO: ligado e pronto a receber interações.")
-
-@bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
-@app_commands.checks.has_permissions(administrator=True)
-async def configurar(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    roles, cats = await ensure_structure(interaction.guild)
-    await interaction.followup.send(
-        "Estrutura e permissões configuradas. Não foram apagados canais existentes.",
-        ephemeral=True
-    )
-
-@bot.tree.command(name="publicar_paineis", description="Publica os painéis de candidatura e regulamento", guild=guild_obj)
-@app_commands.checks.has_permissions(administrator=True)
-async def publicar_paineis(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    guild = interaction.guild
-    recruitment = await get_text_channel(guild, "📋・candidatura-ao-clube")
-    rules = await get_text_channel(guild, "📜・regulamento-oficial")
-    acceptance = await get_text_channel(guild, "✅・aceitação-do-regulamento")
-    if not recruitment or not rules or not acceptance:
-        return await interaction.followup.send(
-            "Faltam canais. Executa primeiro /configurar.", ephemeral=True
-        )
-    await upsert_panel(
-        recruitment, "[CTKRAOS_RECRUITMENT_PANEL]",
-        "[CTKRAOS_RECRUITMENT_PANEL]\n⚽ **CT KRAOS — RECRUTAMENTO OFICIAL**\n"
-        "Preenche a candidatura. A direção analisará os dados e continuará o processo de entrevista.",
-        RecruitmentPanel()
-    )
-    await upsert_panel(
-        rules, "[CTKRAOS_RULES_TEXT]", "[CTKRAOS_RULES_TEXT]\n" + REGULAMENTO_TEXTO, None
-    )
-    await upsert_panel(
-        acceptance, "[CTKRAOS_RULES_ACCEPT]",
-        "Depois de leres o regulamento, confirma a tua aceitação aqui.",
-        RulesAcceptanceView()
-    )
-    await interaction.followup.send(
-        "Painéis publicados/atualizados. O formulário de candidatura, respostas adicionais, "
-        "pedido de marcação, aprovação/rejeição e aceitação do regulamento estão ativos.",
-        ephemeral=True
-    )
-
-
-@bot.tree.command(name="recuperar_entrevistas", description="Corrige cartões antigos e ativa marcação nos pedidos de disponibilidade recebidos", guild=guild_obj)
-async def recuperar_entrevistas(interaction: discord.Interaction):
-    if not staff_member(interaction.user):
-        return await interaction.response.send_message("Só a Direção pode executar esta ação.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
-    if channel is None:
-        return await interaction.followup.send("Não encontrei o canal de avaliação de candidatos.", ephemeral=True)
-    availability_updated = 0
-    application_fixed = 0
-    missing = 0
-    async for message in channel.history(limit=1000):
-        if message.author.id != bot.user.id:
-            continue
-        content = message.content or ""
-        # Pedidos antigos de disponibilidade: acrescenta o botão só aqui.
-        if "Pedido de disponibilidade para entrevista" in content:
-            ticket_id = ticket_id_from_availability_message(message)
-            if not ticket_id:
-                missing += 1
-                continue
-            ticket = interaction.guild.get_channel(ticket_id)
-            if not isinstance(ticket, discord.TextChannel):
-                missing += 1
-                continue
-            has_button = any(
-                getattr(component, "custom_id", None) == "ctk:availability_confirm"
-                for row in message.components for component in row.children
-            )
-            if not has_button:
-                await message.edit(view=AvailabilityStaffView(ticket_id))
-                availability_updated += 1
-                await asyncio.sleep(1.1)  # evita rajadas de PATCH e rate limits do Discord
-            continue
-        # Cartões de candidatura: remove o botão de entrevista indevido,
-        # mantendo apenas Aprovar e Rejeitar.
-        if message.embeds and (message.embeds[0].title or "").startswith("Candidatura para avaliação"):
-            footer = message.embeds[0].footer.text or ""
-            if footer.startswith("ticket_id="):
-                has_staff_buttons = any(
-                    getattr(component, "custom_id", None) in {"ctk:approve", "ctk:reject"}
-                    for row in message.components for component in row.children
-                )
-                if not has_staff_buttons:
-                    await message.edit(view=ApplicationStaffView())
-                    application_fixed += 1
-                    await asyncio.sleep(1.1)  # evita rajadas de PATCH e rate limits do Discord
-    await interaction.followup.send(
-        f"Correção concluída. Pedidos de disponibilidade atualizados: **{availability_updated}**. "
-        f"Cartões de candidatura corrigidos (sem botão de entrevista): **{application_fixed}**."
-        + (f" Não foi possível associar {missing} pedido(s) a um canal privado." if missing else ""),
-        ephemeral=True
-    )
-
-
-@bot.tree.command(name="fechar_ticket", description="Fecha e arquiva o canal privado atual", guild=guild_obj)
-@app_commands.checks.has_permissions(manage_channels=True)
-async def fechar_ticket(interaction: discord.Interaction):
-    channel = interaction.channel
-    if not isinstance(channel, discord.TextChannel) or channel.category is None or channel.category.name != "05 — ENTREVISTAS PRIVADAS":
-        return await interaction.response.send_message("Este canal não é um ticket de entrevista.", ephemeral=True)
-    if not staff_member(interaction.user):
-        return await interaction.response.send_message("Só a direção pode fechar tickets.", ephemeral=True)
-    await interaction.response.send_message("Ticket fechado pela direção. O canal será eliminado em 5 segundos.")
-    await asyncio.sleep(5)
-    await channel.delete(reason=f"Ticket fechado por {interaction.user}")
-
-@configurar.error
-@publicar_paineis.error
-async def admin_command_error(interaction: discord.Interaction, error):
-    if interaction.response.is_done():
-        await interaction.followup.send(f"Não foi possível executar: {error}", ephemeral=True)
-    else:
-        await interaction.response.send_message(f"Não foi possível executar: {error}", ephemeral=True)
-
-bot.run(TOKEN)
+bot.run(TOKEN, log_handler=None)
