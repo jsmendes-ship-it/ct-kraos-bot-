@@ -420,6 +420,7 @@ class CTKraosBot(commands.Bot):
             log.exception("Falha ao sincronizar comandos")
 
     async def restore_persistent_messages(self):
+        """Reaplica as vistas atuais às mensagens antigas e regista-as após reinícios."""
         guild = self.get_guild(GUILD_ID)
         if guild is None:
             try:
@@ -427,9 +428,34 @@ class CTKraosBot(commands.Bot):
             except discord.HTTPException:
                 log.exception("Não foi possível obter o servidor para recuperar botões")
                 return
-        staff = await find_text(guild, CH_STAFF_CANDIDATES)
+
+        restored_candidate = 0
         restored_availability = 0
         restored_decisions = 0
+        category = discord.utils.get(guild.categories, name=CAT_TICKETS)
+
+        # 1) Atualizar mensagens antigas de aprovação nos tickets dos candidatos.
+        if category:
+            for channel in category.text_channels:
+                try:
+                    async for message in channel.history(limit=150):
+                        if message.author.id != self.user.id:
+                            continue
+                        content = (message.content or "").casefold()
+                        is_approval = (
+                            "candidatura foi aprovada" in content
+                            and ("disponibilidade" in content or "entrevista" in content)
+                        )
+                        if is_approval:
+                            # Editar a mensagem substitui os custom_id antigos pelos atuais.
+                            view = CandidateTicketView()
+                            await message.edit(view=view)
+                            restored_candidate += 1
+                except discord.HTTPException:
+                    log.exception("Falha ao atualizar botões de candidato no canal %s", channel.id)
+
+        # 2) Atualizar mensagens antigas de disponibilidade no canal da Direção.
+        staff = await find_text(guild, CH_STAFF_CANDIDATES)
         if staff:
             try:
                 async for message in staff.history(limit=1000):
@@ -437,24 +463,34 @@ class CTKraosBot(commands.Bot):
                         continue
                     if "Pedido de disponibilidade para entrevista" in (message.content or ""):
                         tid = ticket_id_from_message(message)
-                        if tid:
-                            self.add_view(AvailabilityStaffView(tid), message_id=message.id)
+                        if tid and isinstance(guild.get_channel(tid), discord.TextChannel):
+                            view = AvailabilityStaffView(tid)
+                            # Essencial: trocar também os componentes antigos da mensagem.
+                            await message.edit(view=view)
+                            self.add_view(view, message_id=message.id)
                             restored_availability += 1
             except discord.HTTPException:
                 log.exception("Falha a recuperar botões de disponibilidade")
-        # Recuperar botões de confirmação de data em todos os tickets existentes.
-        category = discord.utils.get(guild.categories, name=CAT_TICKETS)
+
+        # 3) Atualizar e registar botões de confirmação de data nos tickets existentes.
         if category:
             for channel in category.text_channels:
                 try:
-                    async for message in channel.history(limit=100):
-                        if message.author.id == self.user.id and "ENTREVISTA AGENDADA — CT KRAOS" in (message.content or ""):
+                    async for message in channel.history(limit=150):
+                        if message.author.id != self.user.id:
+                            continue
+                        if "ENTREVISTA AGENDADA — CT KRAOS" in (message.content or ""):
                             view = CandidateDecisionView(channel.id)
+                            await message.edit(view=view)
                             self.add_view(view, message_id=message.id)
                             restored_decisions += 1
                 except discord.HTTPException:
                     log.exception("Falha ao recuperar confirmações no canal %s", channel.id)
-        log.info("CTK V2 | botões recuperados: disponibilidade=%s confirmações=%s", restored_availability, restored_decisions)
+
+        log.info(
+            "CTK V2 | botões atualizados: candidato=%s disponibilidade=%s confirmações=%s",
+            restored_candidate, restored_availability, restored_decisions
+        )
 
 
 bot = CTKraosBot(command_prefix="!", intents=intents)
