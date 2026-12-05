@@ -286,13 +286,14 @@ class ScheduleModal(discord.ui.Modal, title="Marcar entrevista"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         staff_channel = await get_text_channel(interaction.guild, "📝・avaliação-de-candidatos")
         if staff_channel:
-            await staff_channel.send(
+            sent_message = await staff_channel.send(
                 f"📅 **Pedido de disponibilidade para entrevista**\n"
                 f"Candidato: {interaction.user.mention}\n"
                 f"Canal privado: {interaction.channel.mention}\n"
                 f"Disponibilidade: {self.disponibilidade}",
-                view=AvailabilityStaffView()
+                view=AvailabilityStaffView(interaction.channel.id)
             )
+            print(f"CTK_AVAILABILITY_VIEW_CREATED message={sent_message.id} ticket={interaction.channel.id}")
         await interaction.channel.send(
             f"📅 {interaction.user.mention}, recebemos a tua disponibilidade. "
             "A direção irá confirmar a data e a hora neste canal."
@@ -342,18 +343,23 @@ class ConfirmInterviewModal(discord.ui.Modal, title="Confirmar entrevista"):
 
 
 class AvailabilityStaffView(discord.ui.View):
-    """Vista persistente global. Obtém o ticket a partir da mensagem clicada."""
-    def __init__(self):
+    """Vista persistente associada a uma mensagem e ao ticket correspondente."""
+    def __init__(self, ticket_id: int):
         super().__init__(timeout=None)
+        self.ticket_id = int(ticket_id)
 
     @discord.ui.button(
         label="Marcar entrevista", style=discord.ButtonStyle.primary,
         emoji="📅", custom_id="ctk:availability_confirm"
     )
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        # Intencionalmente vazio: o evento global on_interaction trata este custom_id.
-        # Assim não existem dois handlers a tentar responder à mesma interação.
-        return
+        # Não fazer operações de rede antes de abrir o modal: o Discord exige
+        # que a interação seja reconhecida em poucos segundos.
+        if not staff_member(interaction.user):
+            return await interaction.response.send_message(
+                "Só a Direção pode marcar entrevistas.", ephemeral=True
+            )
+        await interaction.response.send_modal(ConfirmInterviewModal(self.ticket_id))
 
 
 def ticket_id_from_availability_message(message: discord.Message):
@@ -459,48 +465,9 @@ async def upsert_panel(channel, marker, content, view):
 _startup_views_registered = False
 
 @bot.event
-async def on_interaction(interaction: discord.Interaction):
-    """Router global para o botão de marcar entrevista, incluindo mensagens antigas.
-
-    Não depende do ViewStore/persistent view do discord.py: lê o custom_id diretamente
-    da interação recebida pelo Gateway e responde ao Discord sem operações de rede prévias.
-    """
-    try:
-        data = interaction.data or {}
-        custom_id = data.get("custom_id") if isinstance(data, dict) else None
-        if interaction.type != discord.InteractionType.component or custom_id != "ctk:availability_confirm":
-            return
-
-        print(f"CTK_MARK_INTERACTION_RECEIVED interaction={interaction.id} user={interaction.user.id}")
-        if not staff_member(interaction.user):
-            await interaction.response.send_message("Só a Direção pode marcar entrevistas.", ephemeral=True)
-            return
-
-        ticket_id = ticket_id_from_availability_message(interaction.message) if interaction.message else None
-        if not ticket_id:
-            await interaction.response.send_message(
-                "Não consegui identificar o canal privado nesta mensagem. Confirma que é um pedido de disponibilidade.",
-                ephemeral=True
-            )
-            print(f"CTK_MARK_NO_TICKET interaction={interaction.id}")
-            return
-
-        # send_modal must be the first acknowledgement; do not defer or fetch channels first.
-        await interaction.response.send_modal(ConfirmInterviewModal(ticket_id))
-        print(f"CTK_MARK_MODAL_SENT interaction={interaction.id} ticket={ticket_id}")
-    except discord.InteractionResponded:
-        print(f"CTK_MARK_ALREADY_ACKNOWLEDGED interaction={interaction.id}")
-    except Exception as exc:
-        print(f"CTK_MARK_ROUTER_ERROR interaction={interaction.id}: {type(exc).__name__}: {exc}")
-        try:
-            if not interaction.response.is_done():
-                await interaction.response.send_message("Ocorreu um erro ao abrir a marcação. A direção deve consultar os logs.", ephemeral=True)
-        except Exception as response_exc:
-            print(f"CTK_MARK_ERROR_RESPONSE_FAILED interaction={interaction.id}: {type(response_exc).__name__}: {response_exc}")
-
-@bot.event
 async def on_ready():
     global _startup_views_registered
+    print("CTK_BUILD_MARK_MESSAGE_BOUND_VIEWS_V2")
     print(f"Ligado como {bot.user} ({bot.user.id})")
 
     # Sincroniza os comandos diretamente no servidor configurado.
@@ -520,7 +487,26 @@ async def on_ready():
         _startup_views_registered = True
         print("VISTAS PERSISTENTES REGISTADAS: recrutamento, candidatura, ticket e regulamento")
 
-    print("BOT PRONTO: botões de disponibilidade registados para mensagens antigas e novas.")
+    # Registar cada botão antigo com o ID da mensagem e o ticket certo.
+    # É este registo por mensagem que permite recuperar callbacks após reinícios.
+    guild = bot.get_guild(GUILD_ID)
+    availability_count = 0
+    if guild is not None:
+        staff_channel = await get_text_channel(guild, "📝・avaliação-de-candidatos")
+        if staff_channel is not None:
+            async for message in staff_channel.history(limit=1000):
+                if message.author.id != bot.user.id:
+                    continue
+                if "Pedido de disponibilidade para entrevista" not in (message.content or ""):
+                    continue
+                ticket_id = ticket_id_from_availability_message(message)
+                if ticket_id is None:
+                    print(f"CTK_AVAILABILITY_VIEW_SKIP message={message.id}: ticket_id ausente")
+                    continue
+                bot.add_view(AvailabilityStaffView(ticket_id), message_id=message.id)
+                availability_count += 1
+    print(f"CTK_AVAILABILITY_VIEWS_REGISTERED count={availability_count}")
+    print("BOT PRONTO: botões de disponibilidade registados por mensagem.")
 
 @bot.tree.command(name="configurar", description="Cria/atualiza a estrutura e permissões CT KRAOS", guild=guild_obj)
 @app_commands.checks.has_permissions(administrator=True)
@@ -590,7 +576,8 @@ async def recuperar_entrevistas(interaction: discord.Interaction):
             if not isinstance(ticket, discord.TextChannel):
                 missing += 1
                 continue
-            await message.edit(view=AvailabilityStaffView())
+            await message.edit(view=AvailabilityStaffView(ticket_id))
+            bot.add_view(AvailabilityStaffView(ticket_id), message_id=message.id)
             availability_updated += 1
             continue
         # Cartões de candidatura: remove o botão de entrevista indevido,
